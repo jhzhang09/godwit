@@ -92,7 +92,7 @@ type windowsProvider struct {
 	session    bool
 	items      []windowsIdentity
 	authorized map[string]bool
-	failures   map[string]string
+	failures   map[string]error
 }
 
 func platformSupported() bool { return true }
@@ -101,7 +101,7 @@ func newPlatformProvider(session bool) provider {
 	return &windowsProvider{
 		session:    session,
 		authorized: map[string]bool{},
-		failures:   map[string]string{},
+		failures:   map[string]error{},
 	}
 }
 
@@ -268,7 +268,7 @@ func (p *windowsProvider) findKey(certDER []byte) (windowsIdentity, error) {
 			return it, nil
 		}
 	}
-	return windowsIdentity{}, errors.New("matching personal S/MIME certificate or security key not found")
+	return windowsIdentity{}, fmt.Errorf("%w: matching personal S/MIME certificate or security key not found", ErrNoMatchingIdentity)
 }
 
 func (p *windowsProvider) handleHardwareErr(idKey string, code uint32) error {
@@ -276,8 +276,12 @@ func (p *windowsProvider) handleHardwareErr(idKey string, code uint32) error {
 		p.reset()
 	}
 	err := windows.Errno(code)
-	if p.session && isWindowsAuthFailure(code) {
-		p.failures[idKey] = err.Error()
+	if isWindowsAuthFailure(code) {
+		wrapped := fmt.Errorf("%w: private key operation failed (0x%08x): %w", ErrAuthCanceled, code, err)
+		if p.session {
+			p.failures[idKey] = wrapped
+		}
+		return wrapped
 	}
 	return fmt.Errorf("private key operation failed (0x%08x): %w", code, err)
 }
@@ -348,7 +352,7 @@ func (p *windowsProvider) DigestAlgorithm(_ context.Context, certDER []byte) (cr
 		return 0, err
 	}
 	if reason, ok := p.failures[string(certDER)]; ok {
-		return 0, errors.New(reason)
+		return 0, reason
 	}
 	if id.keySpec == windows.CERT_NCRYPT_KEY_SPEC {
 		return crypto.SHA256, nil
@@ -375,7 +379,7 @@ func (p *windowsProvider) Sign(_ context.Context, certDER []byte, hash crypto.Ha
 	}
 	idKey := string(certDER)
 	if reason, ok := p.failures[idKey]; ok {
-		return nil, errors.New(reason)
+		return nil, reason
 	}
 	var algName string
 	var calg uint32
@@ -490,7 +494,7 @@ func (p *windowsProvider) Decrypt(_ context.Context, certDER, ciphertext []byte)
 	}
 	idKey := string(certDER)
 	if reason, ok := p.failures[idKey]; ok {
-		return nil, errors.New(reason)
+		return nil, reason
 	}
 
 	if id.keySpec == windows.CERT_NCRYPT_KEY_SPEC {

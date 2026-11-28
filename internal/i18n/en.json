@@ -4667,5 +4667,44 @@
   "settings_quote_style": "Reply quote style",
   "settings_quote_style_help": "How replies and forwards format the original message",
   "settings_quote_style_indented": "Indented quote",
-  "settings_quote_style_outlook": "Stacked header (Outlook)"
+  "settings_quote_style_outlook": "Stacked header (Outlook)",
+  "smime_decrypt_failed_title": "Unable to decrypt message",
+  "smime_decrypt_no_key_desc": "No matching personal S/MIME certificate or private key was found on this device or security key. Insert the matching security key or install the certificate, then retry.",
+  "smime_decrypt_auth_canceled_desc": "Security key or private key authorization was canceled or failed. Click Retry to authenticate again.",
+  "smime_decrypt_generic_desc": "This encrypted message could not be opened. Check the details below or try again.",
+  "smime_decrypt_target_certs": "Encrypted for {arg1} certificate(s):",
+  "@smime_decrypt_target_certs": {
+    "placeholders": {
+      "arg1": {
+        "type": "String"
+      }
+    }
+  },
+  "smime_decrypt_open_settings": "Check account certificates",
+  "smime_compose_status_own_missing": "No personal cert",
+  "smime_compose_status_rcpt_missing": "{arg1} missing",
+  "@smime_compose_status_rcpt_missing": {
+    "placeholders": {
+      "arg1": {
+        "type": "String"
+      }
+    }
+  },
+  "smime_compose_status_certs_incomplete": "Certs incomplete",
+  "smime_compose_sign_on_tip": "Digital signing enabled",
+  "smime_compose_sign_issue_title": "Cannot sign message",
+  "smime_compose_encrypt_on_tip": "Encryption enabled",
+  "smime_compose_encrypt_issue_title": "Cannot encrypt message",
+  "smime_compose_encrypt_no_rcpts_tip": "Recipient encryption certificates will be matched automatically once added.",
+  "smime_compose_click_certs_hint": "Click the certificate status button to inspect or refresh.",
+  "smime_compose_certs_open_hint": "Click to manage, import, or refresh certificates.",
+  "smime_compose_own_missing_hint": "Insert your security key or install a personal certificate in the system store, then click Refresh.",
+  "smime_compose_more_rcpts": "…and {arg1} more recipient(s)",
+  "@smime_compose_more_rcpts": {
+    "placeholders": {
+      "arg1": {
+        "type": "String"
+      }
+    }
+  }
 }

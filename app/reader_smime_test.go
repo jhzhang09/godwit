@@ -336,6 +336,13 @@ func TestSMIMECopyAndStandardWorkflows(t *testing.T) {
 		"smime.issue.expired", "smime.issue.email_mismatch", "smime.issue.weak_signature",
 		"smime.issue.key_usage", "smime.issue.weak_key", "smime.issue.untrusted", "smime.issue.sep",
 		"smime.contacts.title", "smime.contacts.empty", "smime.compose.sign", "smime.compose.encrypt",
+		"smime.decrypt.failed_title", "smime.decrypt.no_key_desc", "smime.decrypt.auth_canceled_desc",
+		"smime.decrypt.generic_desc", "smime.decrypt.open_settings",
+		"smime.compose.status_own_missing", "smime.compose.status_certs_incomplete",
+		"smime.compose.sign_on_tip", "smime.compose.sign_issue_title",
+		"smime.compose.encrypt_on_tip", "smime.compose.encrypt_issue_title",
+		"smime.compose.encrypt_no_rcpts_tip", "smime.compose.click_certs_hint",
+		"smime.compose.certs_open_hint", "smime.compose.own_missing_hint",
 	}
 	forbidden := []string{"邮箱名片", "旧卡", "舊卡", "硬件 Key", "硬體金鑰", "hardware key"}
 	langs := i18n.Catalog.Languages()
@@ -847,5 +854,76 @@ func TestReaderSMIMEAttachmentsPreviewOpenAndInlineFilter(t *testing.T) {
 	}
 	if filepath.Base(previewed) != "plan.docx" || !strings.HasPrefix(previewed, tmp+string(filepath.Separator)) {
 		t.Fatalf("previewed %q, not plan.docx under %q", previewed, tmp)
+	}
+}
+
+func TestReaderSMIMEDecryptFailureCardAndHumanize(t *testing.T) {
+	prevLang := i18n.Language()
+	i18n.SetLanguage("zh-Hans")
+	t.Cleanup(func() { i18n.SetLanguage(prevLang) })
+
+	if got := humanize(smime.ErrNoMatchingIdentity); strings.Contains(got, "出错了") || got != i18n.T("smime.decrypt.no_key_desc") {
+		t.Fatalf("humanize(ErrNoMatchingIdentity) = %q, want %q", got, i18n.T("smime.decrypt.no_key_desc"))
+	}
+	if got := humanize(smime.ErrAuthCanceled); strings.Contains(got, "出错了") || got != i18n.T("smime.decrypt.auth_canceled_desc") {
+		t.Fatalf("humanize(ErrAuthCanceled) = %q, want %q", got, i18n.T("smime.decrypt.auth_canceled_desc"))
+	}
+
+	h, accs := mailHarness(t, nil, "alice@example.com")
+	h.app.cards = smime.NewSession(h.app.ctx)
+	msg := h.deliverOne(accs[0], makeRawSMIME("bob@example.com", accs[0].Email, "decrypt-fail@x", "Encrypted Mail", "cipher"))
+
+	r := h.app.mail.reader
+	var mode atomic.Int32
+	var calls atomic.Int32
+	r.openCMSFull = func(ctx context.Context, fromHeader string, der []byte) (smime.Opened, error) {
+		calls.Add(1)
+		switch mode.Load() {
+		case 0:
+			return smime.Opened{}, &smime.NoMatchingIdentityError{
+				RecipientCount: 1,
+				Recipients: []smime.EnvelopeRecipient{{
+					Issuer:       "CN=Corp Test CA",
+					SerialNumber: "AA:BB:CC",
+				}},
+			}
+		case 1:
+			return smime.Opened{}, fmt.Errorf("%w: user canceled", smime.ErrAuthCanceled)
+		default:
+			return smime.Opened{}, errors.New("unexpected cms corruption")
+		}
+	}
+
+	h.openThread(msg.ThreadID)
+	h.see("无法解密此邮件")
+	h.see("未在本机证书库或安全 Key 中找到匹配的个人 S/MIME 证书与私钥")
+	if h.tt.HasText("出错了") {
+		t.Fatal("reader must not display raw 出错了 prefix for S/MIME decryption errors")
+	}
+
+	h.click("显示详细信息")
+	h.see("CN=Corp Test CA · #AA:BB:CC")
+	h.see("检查账户证书设置")
+
+	// Retry with auth canceled state
+	mode.Store(1)
+	h.click("重试")
+	h.until("retry completes", func() bool { return calls.Load() == 2 })
+	h.see("安全 Key 或私钥授权已取消或未通过验证")
+
+	// Retry with generic error state
+	mode.Store(2)
+	h.click("重试")
+	h.until("second retry completes", func() bool { return calls.Load() == 3 })
+	h.see("无法打开此加密邮件")
+	h.see("unexpected cms corruption")
+
+	// Switch back to no-key and verify settings navigation action
+	mode.Store(0)
+	h.click("重试")
+	h.until("third retry completes", func() bool { return calls.Load() == 4 })
+	h.click("检查账户证书设置")
+	if h.app.route.Page != PageSettings || h.app.route.Settings != accountRoute(accs[0].ID) {
+		t.Fatalf("route = %+v, want settings %q", h.app.route, accountRoute(accs[0].ID))
 	}
 }

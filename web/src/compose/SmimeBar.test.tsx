@@ -252,4 +252,89 @@ describe("SmimeBar", () => {
     await user.click(screen.getByRole("button", { name: "S/MIME 证书" }));
     expect(screen.getByText("正在检查收件人证书…")).toBeInTheDocument();
   });
+
+  it("shows unified warning status pill, removes native titles, and displays upward tooltips on hover", async () => {
+    const user = userEvent.setup();
+    render(
+      <SmimeBar
+        smime={makeSMIME({
+          sign: true,
+          encrypt: true,
+          ownReady: false,
+          ownErrorCode: "own_missing",
+          ownCerts: [],
+          recipients: [],
+          canSendSigned: false,
+          canSendEncrypted: false,
+        })}
+        busy={false}
+        t={zhT}
+        onOpen={vi.fn()}
+        onToggleSign={vi.fn()}
+        onToggleEncrypt={vi.fn()}
+        onPinCert={vi.fn()}
+        onImportCert={vi.fn()}
+      />,
+    );
+
+    const signBtn = screen.getByRole("button", { name: "签名" });
+    const encryptBtn = screen.getByRole("button", { name: "加密" });
+    const certsBtn = screen.getByRole("button", { name: "S/MIME 证书" });
+
+    expect(signBtn).not.toHaveAttribute("title");
+    expect(encryptBtn).not.toHaveAttribute("title");
+    expect(certsBtn).not.toHaveAttribute("title");
+    expect(signBtn.className).toContain("text-(--warning-text)");
+    expect(encryptBtn.className).toContain("text-(--warning-text)");
+    expect(certsBtn.className).toContain("text-(--warning-text)");
+    expect(certsBtn).toHaveTextContent("缺少个人证书");
+
+    await user.hover(signBtn);
+    expect(await screen.findByText("当前无法签名")).toBeInTheDocument();
+    expect(
+      screen.getByText("未找到与 alice@example.com 匹配的个人 S/MIME 证书"),
+    ).toBeInTheDocument();
+
+    await user.unhover(signBtn);
+    await user.hover(certsBtn);
+    expect(await screen.findByText("点击查看、导入或刷新证书。")).toBeInTheDocument();
+
+    await user.click(certsBtn);
+    expect(
+      screen.getByText("请插入安全 Key 或在系统证书库安装个人证书，然后点击刷新。"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows recipient missing count in unified status pill and recipient details on hover", async () => {
+    const user = userEvent.setup();
+    render(
+      <SmimeBar
+        smime={makeSMIME({
+          sign: true,
+          encrypt: true,
+          canSendSigned: true,
+          canSendEncrypted: false,
+        })}
+        busy={false}
+        t={zhT}
+        onOpen={vi.fn()}
+        onToggleSign={vi.fn()}
+        onToggleEncrypt={vi.fn()}
+        onPinCert={vi.fn()}
+        onImportCert={vi.fn()}
+      />,
+    );
+
+    const signBtn = screen.getByRole("button", { name: "签名" });
+    const encryptBtn = screen.getByRole("button", { name: "加密" });
+    const certsBtn = screen.getByRole("button", { name: "S/MIME 证书" });
+
+    expect(signBtn.className).not.toContain("text-(--warning-text)");
+    expect(encryptBtn.className).toContain("text-(--warning-text)");
+    expect(certsBtn).toHaveTextContent("1/2·缺 1 人证书");
+
+    await user.hover(encryptBtn);
+    expect(await screen.findByText("当前无法加密")).toBeInTheDocument();
+    expect(screen.getByText("缺少 carol@example.com 的可用 S/MIME 证书")).toBeInTheDocument();
+  });
 });

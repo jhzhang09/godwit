@@ -3,11 +3,13 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -332,9 +334,80 @@ func (r *reader) smimeNotice(c *ui.Context, id int64, b *msgBody) {
 	if b.smimeRead.loading {
 		kit.Spinner(c)
 	} else if b.smimeErr != nil {
-		kit.Alert(c, kit.ToneDanger, humanize(b.smimeErr), func() {
-			kit.Button(c, i18n.T("common.retry"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: kit.ToneDanger}).Shrink(0).OnClick(func() { r.openSMIME(id, b, true) })
+		tone, desc, detail, canRetry, showSettings, recipients := describeSMIMEDecryptErr(b.smimeErr)
+		accID := r.messageAccountID(b.msg.MessageSummary)
+		hasDetails := detail != "" || len(recipients) > 0 || (showSettings && accID != 0)
+		btnLabel := i18n.T("smime.details.show")
+		if b.smimeDetailOpen {
+			btnLabel = i18n.T("smime.details.hide")
+		}
+		ui.Column(c).FillWidth().Gap(th.Space(1.5)).Children(func() {
+			kit.TitledAlert(c, tone, i18n.T("smime.decrypt.failed_title"), desc, func() {
+				if !hasDetails && !canRetry {
+					return
+				}
+				ui.Row(c).Gap(th.Space(1.5)).Shrink(0).AlignItems(ui.Center).Children(func() {
+					if hasDetails {
+						kit.Button(c, btnLabel, kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: tone}).Shrink(0).OnClick(func() {
+							b.smimeDetailOpen = !b.smimeDetailOpen
+						})
+					}
+					if canRetry {
+						kit.Button(c, i18n.T("common.retry"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: tone}).Shrink(0).OnClick(func() {
+							r.openSMIME(id, b, true)
+						})
+					}
+				})
+			})
+			if b.smimeDetailOpen && hasDetails {
+				kit.Block(c, ui.Column(c), kit.ToneCard).FillWidth().Padding(th.Space(2), th.Space(3)).Gap(th.Space(1.5)).Children(func() {
+					if len(recipients) > 0 {
+						kit.Text(c, i18n.Tf("smime.decrypt.target_certs", strconv.Itoa(len(recipients))), t.Text.Xs).FontWeight(500)
+						for _, rcpt := range recipients {
+							var parts []string
+							if rcpt.Issuer != "" {
+								parts = append(parts, rcpt.Issuer)
+							}
+							if rcpt.SerialNumber != "" {
+								parts = append(parts, "#"+rcpt.SerialNumber)
+							} else if rcpt.SubjectKeyID != "" {
+								parts = append(parts, "SKI "+rcpt.SubjectKeyID)
+							}
+							if len(parts) > 0 {
+								kit.Text(c, strings.Join(parts, " · "), t.Text.Xs).TextColor(t.Muted).Selectable()
+							}
+						}
+					}
+					if detail != "" {
+						kit.Text(c, detail, t.Text.Xs).TextColor(t.Muted).Selectable()
+					}
+					if showSettings && accID != 0 {
+						ui.Row(c).Wrap().Gap(th.Space(2)).Children(func() {
+							if kit.Button(c, i18n.T("smime.decrypt.open_settings"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).Clicked() {
+								r.p.a.navigate(Route{Page: PageSettings, Settings: accountRoute(accID)})
+							}
+						})
+					}
+				})
+			}
 		})
+	}
+}
+
+func describeSMIMEDecryptErr(err error) (tone kit.Tone, desc, detail string, canRetry, showSettings bool, recipients []smime.EnvelopeRecipient) {
+	switch {
+	case errors.Is(err, smime.ErrNoMatchingIdentity):
+		var nm *smime.NoMatchingIdentityError
+		if errors.As(err, &nm) {
+			recipients = nm.Recipients
+		}
+		return kit.ToneWarning, i18n.T("smime.decrypt.no_key_desc"), err.Error(), true, true, recipients
+	case errors.Is(err, smime.ErrAuthCanceled):
+		return kit.ToneWarning, i18n.T("smime.decrypt.auth_canceled_desc"), err.Error(), true, false, nil
+	case errors.Is(err, smime.ErrUnsupportedPlatform):
+		return kit.ToneWarning, i18n.T("smime.err.unsupported"), "", false, false, nil
+	default:
+		return kit.ToneDanger, i18n.T("smime.decrypt.generic_desc"), err.Error(), true, false, nil
 	}
 }
 

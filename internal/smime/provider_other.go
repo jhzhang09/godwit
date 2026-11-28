@@ -5,10 +5,9 @@ package smime
 import (
 	"context"
 	"crypto"
-	"errors"
 )
 
-var errUnsupportedPlatform = errors.New("S/MIME certificates and security keys are not supported on this platform")
+var errUnsupportedPlatform = ErrUnsupportedPlatform
 
 func platformSupported() bool { return false }
 

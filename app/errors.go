@@ -48,6 +48,12 @@ func humanize(err error) string {
 		return i18n.Tf("error.ai.blocked", maskCategories(cats))
 	case errors.As(err, &weakKey):
 		return core.FormatWeakKeySizeError(weakKey)
+	case errors.Is(err, smime.ErrNoMatchingIdentity):
+		return i18n.T("smime.decrypt.no_key_desc")
+	case errors.Is(err, smime.ErrAuthCanceled):
+		return i18n.T("smime.decrypt.auth_canceled_desc")
+	case errors.Is(err, smime.ErrUnsupportedPlatform):
+		return i18n.T("smime.err.unsupported")
 	case errors.As(err, &check):
 		for _, s := range check.Report.Steps {
 			if !s.OK && !s.Skipped {

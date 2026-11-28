@@ -94,7 +94,7 @@ func button(c *ui.Context, o ButtonOpts, square bool) ui.Element {
 	hover := b.Hovered() && !o.Disabled
 	pressed := hover && b.Pressed() // a step past hover, as CSS's :active
 	if bg, border, text, ok := toneColors(t, o.Tone); ok && (o.Variant == Outline || o.Variant == Ghost && o.Tone == ToneDanger) {
-		if o.Tone == ToneDanger {
+		if o.Tone == ToneDanger && !t.Dark {
 			text = t.Danger
 		}
 		b.TextColor(text)

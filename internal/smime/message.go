@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto"
 	"crypto/rsa"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -20,6 +22,44 @@ import (
 	"github.com/emmansun/gmsm/pkcs7"
 	"github.com/emmansun/gmsm/smx509"
 )
+
+var (
+	// ErrNoMatchingIdentity reports that no personal S/MIME certificate or private key matched an encrypted message or operation.
+	ErrNoMatchingIdentity = errors.New("no matching personal S/MIME certificate or private key found for encrypted message")
+	// ErrAuthCanceled reports that user authorization or PIN entry for a security key or private key was canceled or failed.
+	ErrAuthCanceled = errors.New("S/MIME security key authorization was canceled or failed")
+	// ErrUnsupportedPlatform reports that S/MIME certificates and security keys are unsupported on this OS.
+	ErrUnsupportedPlatform = errors.New("S/MIME certificates and security keys are not supported on this platform")
+)
+
+// EnvelopeRecipient identifies one target certificate inside a CMS EnvelopedData recipient list.
+type EnvelopeRecipient struct {
+	Issuer       string
+	SerialNumber string
+	SubjectKeyID string
+}
+
+// NoMatchingIdentityError reports that an encrypted message could not be decrypted because none of its recipient certificates matched a local identity.
+type NoMatchingIdentityError struct {
+	RecipientCount int
+	Recipients     []EnvelopeRecipient
+}
+
+func (e *NoMatchingIdentityError) Error() string { return ErrNoMatchingIdentity.Error() }
+func (e *NoMatchingIdentityError) Unwrap() error { return ErrNoMatchingIdentity }
+
+func formatRawIssuer(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var rdn pkix.RDNSequence
+	if _, err := asn1.Unmarshal(raw, &rdn); err != nil {
+		return ""
+	}
+	var name pkix.Name
+	name.FillFromRDNSequence(&rdn)
+	return formatCertDisplayString(name.String())
+}
 
 type Opened struct {
 	Entity           []byte
@@ -149,7 +189,21 @@ func openEnvelope(ctx context.Context, p *pkcs7.PKCS7) (plain, certDER []byte, h
 			}
 		}
 	}
-	return nil, nil, false, len(recipients), errors.New("no matching personal S/MIME certificate or private key found for encrypted message")
+	rcptInfos := make([]EnvelopeRecipient, 0, len(recipients))
+	for _, r := range recipients {
+		info := EnvelopeRecipient{
+			Issuer:       formatRawIssuer(r.RawIssuer),
+			SerialNumber: formatSerialHex(r.SerialNumber),
+			SubjectKeyID: FormatHexColons(r.SubjectKeyIdentifier),
+		}
+		if info.Issuer != "" || info.SerialNumber != "" || info.SubjectKeyID != "" {
+			rcptInfos = append(rcptInfos, info)
+		}
+	}
+	return nil, nil, false, len(recipients), &NoMatchingIdentityError{
+		RecipientCount: len(recipients),
+		Recipients:     rcptInfos,
+	}
 }
 
 func verify(ctx context.Context, p *pkcs7.PKCS7, from string) (signerDER []byte, chainDER [][]byte, chainNodes []CertChainNode, cryptOK, trustOK bool, err error) {

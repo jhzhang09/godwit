@@ -277,7 +277,7 @@ type darwinProvider struct {
 	laCtx          objc.ID
 	items          []darwinIdentity
 	authorized     map[string]bool
-	failures       map[string]string
+	failures       map[string]error
 	tokenIDs       []string
 	hadTokens      bool
 	lastTokenCheck time.Time
@@ -287,7 +287,7 @@ func newPlatformProvider(session bool) provider {
 	return &darwinProvider{
 		session:    session,
 		authorized: map[string]bool{},
-		failures:   map[string]string{},
+		failures:   map[string]error{},
 	}
 }
 
@@ -563,7 +563,7 @@ func (p *darwinProvider) findKey(d *darwinAPI, certDER []byte) (darwinIdentity, 
 			return it, nil
 		}
 	}
-	return darwinIdentity{}, errors.New("matching personal S/MIME certificate or security key not found")
+	return darwinIdentity{}, fmt.Errorf("%w: matching personal S/MIME certificate or security key not found", ErrNoMatchingIdentity)
 }
 
 func (p *darwinProvider) Identities(context.Context) ([]RawIdentity, error) {
@@ -647,7 +647,7 @@ func (p *darwinProvider) Prepare(_ context.Context, certDER, sealed []byte) erro
 		return nil
 	}
 	if reason, ok := p.failures[idKey]; ok {
-		return errors.New(reason)
+		return reason
 	}
 	if !id.canDecrypt {
 		return errors.New("selected S/MIME private key does not support RSA PKCS#1 decryption")
@@ -662,8 +662,11 @@ func (p *darwinProvider) Prepare(_ context.Context, certDER, sealed []byte) erro
 	if out == 0 {
 		code, e := d.cfErr(cfErr, "private key operation failed")
 		d.release(cfErr)
-		if p.session && isDarwinAuthFailure(code) {
-			p.failures[idKey] = e.Error()
+		if isDarwinAuthFailure(code) {
+			e = fmt.Errorf("%w: %s", ErrAuthCanceled, e.Error())
+			if p.session {
+				p.failures[idKey] = e
+			}
 		} else {
 			p.lastTokenCheck = time.Time{}
 		}
@@ -686,7 +689,7 @@ func (p *darwinProvider) DigestAlgorithm(_ context.Context, certDER []byte) (cry
 		return 0, err
 	}
 	if reason, ok := p.failures[string(certDER)]; ok {
-		return 0, errors.New(reason)
+		return 0, reason
 	}
 	if d.secKeyIsAlgorithmSupported(id.key, kSecKeyOperationTypeSign, d.kSecKeyAlgSignSHA256) {
 		return crypto.SHA256, nil
@@ -708,7 +711,7 @@ func (p *darwinProvider) Sign(_ context.Context, certDER []byte, hash crypto.Has
 	}
 	idKey := string(certDER)
 	if reason, ok := p.failures[idKey]; ok {
-		return nil, errors.New(reason)
+		return nil, reason
 	}
 	var alg uintptr
 	var digestLen int
@@ -733,8 +736,11 @@ func (p *darwinProvider) Sign(_ context.Context, certDER []byte, hash crypto.Has
 	if out == 0 {
 		code, e := d.cfErr(cfErr, "signing failed")
 		d.release(cfErr)
-		if p.session && isDarwinAuthFailure(code) {
-			p.failures[idKey] = e.Error()
+		if isDarwinAuthFailure(code) {
+			e = fmt.Errorf("%w: %s", ErrAuthCanceled, e.Error())
+			if p.session {
+				p.failures[idKey] = e
+			}
 		} else {
 			p.lastTokenCheck = time.Time{}
 		}
@@ -758,7 +764,7 @@ func (p *darwinProvider) Decrypt(_ context.Context, certDER, ciphertext []byte) 
 	}
 	idKey := string(certDER)
 	if reason, ok := p.failures[idKey]; ok {
-		return nil, errors.New(reason)
+		return nil, reason
 	}
 	if !id.canDecrypt {
 		return nil, errors.New("security key does not support RSA PKCS#1 decryption")
@@ -773,8 +779,11 @@ func (p *darwinProvider) Decrypt(_ context.Context, certDER, ciphertext []byte) 
 	if out == 0 {
 		code, e := d.cfErr(cfErr, "decryption failed")
 		d.release(cfErr)
-		if p.session && isDarwinAuthFailure(code) {
-			p.failures[idKey] = e.Error()
+		if isDarwinAuthFailure(code) {
+			e = fmt.Errorf("%w: %s", ErrAuthCanceled, e.Error())
+			if p.session {
+				p.failures[idKey] = e
+			}
 		} else {
 			p.lastTokenCheck = time.Time{}
 		}

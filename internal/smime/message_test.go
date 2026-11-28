@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emmansun/gmsm/pkcs"
 	"github.com/emmansun/gmsm/pkcs7"
 	"github.com/emmansun/gmsm/smx509"
 	"github.com/stretchr/testify/require"
@@ -809,4 +810,39 @@ func TestInspectCMSMetadata(t *testing.T) {
 	require.True(t, openedDet.Signature.CryptOK)
 	require.True(t, openedDet.Signature.TrustOK)
 	require.True(t, openedDet.Signature.SenderMatched)
+}
+
+func TestOpenEnvelopeNoMatchingIdentityErrorIncludesRecipients(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:   big.NewInt(0x1234AB),
+		Subject:        pkix.Name{CommonName: "Bob Encrypt"},
+		Issuer:         pkix.Name{CommonName: "Example Test CA"},
+		EmailAddresses: []string{"bob@example.org"},
+		NotBefore:      time.Now().Add(-time.Hour),
+		NotAfter:       time.Now().Add(time.Hour),
+		KeyUsage:       x509.KeyUsageKeyEncipherment,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	require.NoError(t, err)
+	cert, err := smx509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	cms, err := pkcs7.Encrypt(pkcs.AES256CBC, []byte("Content-Type: text/plain\r\n\r\nsecret"), []*smx509.Certificate{cert})
+	require.NoError(t, err)
+	raw := "From: alice@example.org\r\nTo: bob@example.org\r\nContent-Type: application/pkcs7-mime; smime-type=enveloped-data; name=\"smime.p7m\"\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+		base64.StdEncoding.EncodeToString(cms) + "\r\n"
+
+	emptyProv := &softwareProvider{}
+	_, err = OpenForRead(context.WithValue(t.Context(), providerKey{}, emptyProv), []byte(raw))
+	require.Error(t, err)
+	require.True(t, errors.Is(err, ErrNoMatchingIdentity))
+
+	var nm *NoMatchingIdentityError
+	require.True(t, errors.As(err, &nm))
+	require.Equal(t, 1, nm.RecipientCount)
+	require.Len(t, nm.Recipients, 1)
+	require.Contains(t, nm.Recipients[0].Issuer, "Bob Encrypt")
+	require.Equal(t, "12:34:AB", nm.Recipients[0].SerialNumber)
 }
