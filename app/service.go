@@ -56,6 +56,7 @@ type Service interface {
 	DeleteView(ctx context.Context, id int64) error
 	DetectProvider(ctx context.Context, email string) (auth.Provider, auth.Source, error)
 	DownloadRecognitionModel(ctx context.Context, progress func(got, total int64)) error
+	DraftCounts(ctx context.Context) (map[int64]int, error)
 	DraftFromQuickReply(ctx context.Context, messageID int64, r core.QuickReply) (core.Draft, error)
 	EmptyFolder(ctx context.Context, folderID int64) ([]int64, error)
 	ExportAccountsFile(ctx context.Context) (string, error)

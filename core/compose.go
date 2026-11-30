@@ -472,6 +472,7 @@ func (s *Service) saveDraftWithImages(ctx context.Context, d Draft, imgs []mail.
 		if err := s.saveDraftImages(ctx, r.LastInsertID, imgs); err != nil {
 			return Draft{}, errors.Join(err, s.deleteDraft(context.WithoutCancel(ctx), r.LastInsertID))
 		}
+		s.bus.Publish(events.Event{Type: events.DraftsChanged}) // the sidebar counts drafts
 		return s.GetDraft(ctx, r.LastInsertID)
 	}
 	if err := s.checkWritable(ctx, d.ID); err != nil {
@@ -523,6 +524,20 @@ func (s *Service) ListDrafts(ctx context.Context, accountID int64) ([]Draft, err
 			return nil, err
 		}
 		out = append(out, s.approvalView(ctx, d))
+	}
+	return out, nil
+}
+
+// DraftCounts returns how many drafts ListDrafts lists, by account ID.
+func (s *Service) DraftCounts(ctx context.Context) (map[int64]int, error) {
+	rows, err := s.db.Query(ctx, `SELECT account_id, count(*) FROM drafts
+		WHERE id NOT IN (SELECT draft_id FROM outbox WHERE draft_id IS NOT NULL) GROUP BY account_id`)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int64]int, len(rows.Values))
+	for _, r := range rows.Values {
+		out[store.Int(r[0])] = int(store.Int(r[1]))
 	}
 	return out, nil
 }
@@ -758,6 +773,7 @@ func (s *Service) deleteDraft(ctx context.Context, id int64) error {
 		return fmt.Errorf("draft %d not found", id)
 	}
 	_ = s.exec(ctx, sqlite.Statement{SQL: "DELETE FROM settings WHERE key = ?", Args: []any{draftSMIMEKey(id)}})
+	s.bus.Publish(events.Event{Type: events.DraftsChanged})
 	return os.RemoveAll(s.draftDir(id))
 }
 

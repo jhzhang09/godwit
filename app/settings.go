@@ -271,6 +271,8 @@ func (p *settingsPage) refresh(hints []events.Event) {
 		}
 	case sec == "rules" && slices.ContainsFunc(hints, func(ev events.Event) bool { return ev.Type == events.LabelsChanged }):
 		p.rules.load() // a run publishes it: the hit counts
+	case sec == "rules" && slices.ContainsFunc(hints, func(ev events.Event) bool { return ev.Type == events.SyncFinished }):
+		p.rules.loadFolders() // a sync may have added, renamed or removed folders
 	}
 }
 

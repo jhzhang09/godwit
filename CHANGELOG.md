@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.41.0](https://github.com/godwit-email/godwit/compare/v1.40.2...v1.41.0) (2026-11-29)
+
+
+### Features
+
+* **compose:** attach files dropped on the compose window ([#906](https://github.com/godwit-email/godwit/issues/906)) ([b115075](https://github.com/godwit-email/godwit/commit/b115075f2dccd7b0bff7f804b81700c4ce443716)), closes [#892](https://github.com/godwit-email/godwit/issues/892)
+* **compose:** pick the signature of a mail ([#911](https://github.com/godwit-email/godwit/issues/911)) ([166807e](https://github.com/godwit-email/godwit/commit/166807e72b7bea6abb364cc8eac4a1ea99287145))
+* **compose:** put images in the message body ([#907](https://github.com/godwit-email/godwit/issues/907)) ([0f97add](https://github.com/godwit-email/godwit/commit/0f97add7f984c0912cb923e7add8e588dce2fa4a))
+* **macos:** leave the Dock while the main window is closed ([#904](https://github.com/godwit-email/godwit/issues/904)) ([38de639](https://github.com/godwit-email/godwit/commit/38de6398d6e8d805184fb41215ff13e8222064d2)), closes [#898](https://github.com/godwit-email/godwit/issues/898)
+* **reader:** reply with ⌘R and reply all with ⇧⌘R ([#910](https://github.com/godwit-email/godwit/issues/910)) ([ce19ee2](https://github.com/godwit-email/godwit/commit/ce19ee24583adc9509fcf30d24fe84433d703544))
+* **sidebar:** list every account's drafts under Starred ([#925](https://github.com/godwit-email/godwit/issues/925)) ([67a7d6a](https://github.com/godwit-email/godwit/commit/67a7d6ae61089fef315634fbe4e216f44b04b8dd)), closes [#883](https://github.com/godwit-email/godwit/issues/883)
+
+
+### Bug Fixes
+
+* **macos:** avoid main-thread launch block and ObjC/window lifecycle crashes ([#912](https://github.com/godwit-email/godwit/issues/912)) ([87aa3a0](https://github.com/godwit-email/godwit/commit/87aa3a0ac4849e68c21409f691f9a0ea8d7b7d78))
+* **mail:** ignore bytes outside the base64 alphabet when decoding a part ([#922](https://github.com/godwit-email/godwit/issues/922)) ([58c93b0](https://github.com/godwit-email/godwit/commit/58c93b0ced62cb78e85420e2dbe05792dea9344f))
+* **oauth:** send token requests through the user's proxy ([#914](https://github.com/godwit-email/godwit/issues/914)) ([8fe03c8](https://github.com/godwit-email/godwit/commit/8fe03c8b5115a01d0405d5c5233690fd6d3e443d))
+* **proxy:** support https and socks5h proxies and fetch the model catalog through the proxy ([#916](https://github.com/godwit-email/godwit/issues/916)) ([588e0b3](https://github.com/godwit-email/godwit/commit/588e0b3a4cbbd9e61ed5bb26063fc01e1107d301))
+
+
+### Performance Improvements
+
+* **avatars:** look up a sender's address-book component by address ([#903](https://github.com/godwit-email/godwit/issues/903)) ([128ef49](https://github.com/godwit-email/godwit/commit/128ef49d701b07b81935db3cec732bbf6732de06)), closes [#864](https://github.com/godwit-email/godwit/issues/864)
+
 ## [1.40.2](https://github.com/godwit-email/godwit/compare/v1.40.1...v1.40.2) (2026-11-26)
 
 

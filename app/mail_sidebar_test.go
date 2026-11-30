@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/godwit-email/godwit/core"
 	"github.com/godwit-email/godwit/core/coretest"
@@ -237,5 +239,82 @@ func TestSidebarInboxSummaryAndAccountTree(t *testing.T) {
 	h.click("OA")
 	if got := h.app.route.View.FolderID; got != h.folderNamed(accs[0], "INBOX/OA").ID {
 		t.Fatalf("navigated to folder %d, want INBOX/OA", got)
+	}
+}
+
+// saveDraft saves a new draft on acc, to bob, as ctx's caller.
+func (h *harness) saveDraft(ctx context.Context, acc core.Account, subject string) core.Draft {
+	h.t.Helper()
+	d, err := h.env.Svc.NewDraft(ctx, acc.ID, "new", 0)
+	if err == nil {
+		d.Subject, d.To = subject, []string{"bob@example.com"}
+		d, err = h.env.Svc.SaveDraft(ctx, d)
+	}
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return d
+}
+
+// draftsRow is the count the sidebar's every-account 草稿 row shows, under
+// the unified 已标星; "" while the row is hidden.
+func (h *harness) draftsRow() string {
+	ts := h.tt.Texts()
+	i := slices.Index(ts, "已标星")
+	if i < 0 || i+2 >= len(ts) || ts[i+1] != "草稿" {
+		return ""
+	}
+	return ts[i+2]
+}
+
+// TestSidebarAllDrafts: 草稿 under 已标星 shows while any account has a draft,
+// counting every account's, a program's too; a draft sent or deleted leaves
+// the count, and the last one hides the row.
+func TestSidebarAllDrafts(t *testing.T) {
+	h, accs := mailHarness(t, []coretest.Option{coretest.WithoutAutoSync()}, "alice@example.com", "carol@example.com")
+	ctx := context.Background()
+	h.waitMail("the sidebar", func() bool { return h.tt.HasText("已标星") })
+	if n := h.draftsRow(); n != "" {
+		t.Fatalf("草稿 shows %q with no drafts: %q", n, h.tt.Texts())
+	}
+	mine := h.saveDraft(ctx, accs[0], "mine")
+	h.waitMail("one draft", func() bool { return h.draftsRow() == "1" })
+	prog := h.saveDraft(core.WithExternalSource(ctx, core.AuditMCP), accs[1], "a program's")
+	if !prog.FromProgram {
+		t.Fatal("the MCP draft is not a program's")
+	}
+	h.waitMail("both accounts' drafts", func() bool { return h.draftsRow() == "2" })
+	if err := h.env.Svc.SendLater(ctx, mine.ID, mine.Revision, h.app.clock.Now().Add(time.Hour), ""); err != nil {
+		t.Fatal(err)
+	}
+	h.waitMail("the sent draft left", func() bool { return h.draftsRow() == "1" })
+	if err := h.env.Svc.DeleteDraft(ctx, prog.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.waitMail("the row hidden", func() bool { return h.draftsRow() == "" && h.app.mail.draftCount == 0 })
+}
+
+// TestAllDraftsView: 草稿 lists both accounts' drafts, newest first, and
+// opens the one chosen in a compose window.
+func TestAllDraftsView(t *testing.T) {
+	h, accs := mailHarness(t, nil, "alice@example.com", "carol@example.com")
+	ctx := context.Background()
+	alice := h.saveDraft(ctx, accs[0], "alice's draft")
+	h.saveDraft(ctx, accs[1], "carol's draft")
+	h.waitMail("both drafts counted", func() bool { return h.draftsRow() == "2" })
+	h.click("草稿") // the first: every account's, above the accounts' folders
+	h.see("carol's draft")
+	h.see("alice's draft")
+	var got []string
+	for _, d := range h.app.mail.drafts {
+		got = append(got, d.Subject)
+	}
+	if want := []string{"carol's draft", "alice's draft"}; !slices.Equal(got, want) {
+		t.Fatalf("drafts %q, want %q", got, want)
+	}
+	h.click("alice's draft")
+	h.click("继续编辑")
+	if id := h.composeOpened(0); id != alice.ID {
+		t.Fatalf("opened draft %d, want %d", id, alice.ID)
 	}
 }

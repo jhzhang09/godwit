@@ -163,7 +163,8 @@ func sidebarFolders(acc int64, fs []core.Folder) []sideFolder {
 }
 
 // Sidebar: the page switch; Compose; the unified views; the label and account
-// groups, each foldable; the outbox and Scheduled while they hold mail.
+// groups, each foldable; every account's drafts, the outbox and Scheduled
+// while they hold mail.
 func (p *mailPage) Sidebar(c *ui.Context) {
 	a := p.a
 	th := c.Theme()
@@ -184,6 +185,9 @@ func (p *mailPage) Sidebar(c *ui.Context) {
 			}
 		}
 		p.navItem(c, "star", i18n.T("mail.unified.starred"), core.View{Unified: "starred"}, 0)
+		if n := p.draftCount; n > 0 {
+			p.navItem(c, folderIcons["drafts"], i18n.T("mail.folder.drafts"), allDrafts, n)
+		}
 		if n := len(p.outbox); n > 0 {
 			p.navItem(c, "outbox", i18n.T("mail.outbox"), core.View{Unified: "outbox"}, n)
 		}

@@ -62,6 +62,7 @@ DeleteRule
 DeleteSignature
 DeleteView
 DetectProvider
+DraftCounts
 DraftForApproval
 DraftFromQuickReply
 EditProposedRule

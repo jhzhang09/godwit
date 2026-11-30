@@ -107,7 +107,8 @@ type mailPage struct {
 	folders                  map[int64][]core.Folder // by account
 	outbox                   []outboxEntry           // every account's
 	scheduled                []outboxEntry           // every account's, sent later (isScheduled); not in outbox
-	drafts                   []core.Draft            // the drafts folder's account's, when it shows
+	drafts                   []core.Draft            // the drafts folder's account's (every account's in allDrafts), when it shows
+	draftCount               int                     // every account's but archives', for the sidebar
 	draftList                *ui.ListState           // replaced, never zeroed: the last frame's tree still points at the old one
 	draftSel                 int64                   // the draft the pane shows; 0 for none
 	draftView                map[int64]draftInfo     // by draft, made when the drafts load
@@ -172,6 +173,9 @@ type listSel struct {
 	list *ui.ListState // replaced, never zeroed: the last frame's tree still points at the old one
 	sel  ui.Selection[string]
 	cur  int // the row last chosen, -1 for none; the list keeps it on its item
+	// kept is the row last opened: the unread filter still shows it, read
+	// now, while it stays open, until another filter is chosen.
+	kept string
 }
 
 func (l *listSel) reset() { *l = listSel{list: &ui.ListState{}, cur: -1} }
@@ -284,6 +288,7 @@ func (p *mailPage) reload() {
 		outbox       []outboxEntry
 		scheduled    []outboxEntry
 		drafts       []core.Draft
+		draftCount   int
 		items        []mailItem
 		cursor       string
 		threads      bool
@@ -314,6 +319,17 @@ func (p *mailPage) reload() {
 		if starredByAcc, starredTotal, err = a.svc.StarredCounts(ctx); err != nil {
 			return err
 		}
+		byAcc, err := a.svc.DraftCounts(ctx)
+		if err != nil {
+			return err
+		}
+		var sendable []int64 // archives send nothing: their drafts are not counted
+		for _, acc := range accs {
+			if !isArchive(acc) {
+				sendable = append(sendable, acc.ID)
+				draftCount += byAcc[acc.ID]
+			}
+		}
 		st, err := a.svc.GetSettings(ctx)
 		if err != nil {
 			return err
@@ -332,7 +348,20 @@ func (p *mailPage) reload() {
 		case viewList:
 			items, viewGroups, err = fetchView(ctx, a.svc, savedViewID, viewWant)
 		case isDrafts:
-			drafts, err = a.svc.ListDrafts(ctx, draftsAcc)
+			ids := []int64{draftsAcc}
+			if v == allDrafts {
+				ids = sendable
+			}
+			for _, id := range ids {
+				var ds []core.Draft
+				if ds, err = a.svc.ListDrafts(ctx, id); err != nil {
+					break
+				}
+				drafts = append(drafts, ds...)
+			}
+			slices.SortStableFunc(drafts, func(x, y core.Draft) int { // as ListDrafts orders one account's
+				return cmp.Or(y.UpdatedAt.Compare(x.UpdatedAt), cmp.Compare(y.ID, x.ID))
+			})
 			for i := range drafts { // shown, never saved: signature and draft images as data: (richtext's only kind)
 				if err == nil {
 					drafts[i].HTML, err = a.svc.InlineDraftImages(ctx, drafts[i].ID, drafts[i].HTML)
@@ -354,6 +383,7 @@ func (p *mailPage) reload() {
 			p.main.reset() // thread IDs and message IDs do not mix
 		}
 		p.folders, p.outbox, p.scheduled, p.drafts, p.threads = folders, outbox, scheduled, drafts, threads
+		p.draftCount = draftCount
 		p.starredUnread, p.starredUnreadTotal = starredByAcc, starredTotal
 		if viewList && cached {
 			items, viewGroups, cursor = p.items, p.viewGroups, ""
@@ -474,7 +504,22 @@ func (p *mailPage) shown() []mailItem {
 	case p.filter == 0 || p.savedViewID() != 0: // a view says what it is about in its groups
 		return p.items
 	}
-	return slices.DeleteFunc(slices.Clone(p.items), func(it mailItem) bool { return it.Unread == 0 })
+	open := p.openKey()
+	return slices.DeleteFunc(slices.Clone(p.items), func(it mailItem) bool {
+		return it.Unread == 0 && (it.key() != open || it.key() != p.main.kept)
+	})
+}
+
+// openKey is the key of the row the reader shows, "" for none.
+func (p *mailPage) openKey() string {
+	switch rt := p.a.route; {
+	case rt.ThreadID == 0:
+		return ""
+	case rt.MessageID != 0:
+		return mailItem{ID: rt.MessageID}.key()
+	default:
+		return mailItem{ID: rt.ThreadID, Thread: true}.key()
+	}
 }
 
 // open shows rows[i] in the reader. Choosing a row is not navigation: the
@@ -484,6 +529,7 @@ func (p *mailPage) open(rows []mailItem, i int) {
 		return
 	}
 	it, r := rows[i], &p.a.route
+	p.main.kept = it.key()
 	if it.Thread {
 		r.ThreadID, r.MessageID = it.ID, 0
 	} else {
@@ -497,11 +543,8 @@ func (p *mailPage) open(rows []mailItem, i int) {
 // row left, or when what it shows is not in the list.
 func (p *mailPage) advance(gone []mailItem) {
 	rt := &p.a.route
-	open := mailItem{ID: rt.ThreadID, Thread: true}.key()
-	if rt.MessageID != 0 {
-		open = mailItem{ID: rt.MessageID}.key()
-	}
-	if rt.ThreadID == 0 || !slices.ContainsFunc(gone, func(g mailItem) bool { return g.key() == open }) {
+	open := p.openKey()
+	if open == "" || !slices.ContainsFunc(gone, func(g mailItem) bool { return g.key() == open }) {
 		return
 	}
 	if p.leaving == nil {
@@ -596,6 +639,9 @@ func localDrafts(acc int64) core.View {
 	return core.View{Unified: "drafts:" + strconv.FormatInt(acc, 10)}
 }
 
+// allDrafts lists the drafts of every account but archives, newest first.
+var allDrafts = core.View{Unified: "drafts"}
+
 // accountStarred is the starred view of an account.
 func accountStarred(acc int64) core.View {
 	return core.View{Unified: "starred:" + strconv.FormatInt(acc, 10)}
@@ -611,8 +657,11 @@ func starredOf(v core.View) (int64, bool) {
 }
 
 // draftsOf returns the account whose drafts v lists: a drafts-role folder's,
-// or a localDrafts entry's.
+// or a localDrafts entry's; 0 for allDrafts.
 func draftsOf(folders map[int64][]core.Folder, v core.View) (int64, bool) {
+	if v == allDrafts {
+		return 0, true
+	}
 	if id, ok := strings.CutPrefix(v.Unified, "drafts:"); ok {
 		n, err := strconv.ParseInt(id, 10, 64)
 		return n, err == nil
@@ -898,7 +947,9 @@ func (p *mailPage) showsFilterTabs() bool {
 }
 
 func (p *mailPage) filterTabs(c *ui.Context) {
-	kit.Tabs(c, &p.filter, kit.TabsOpts{}, kit.TabLabels(i18n.T("mail.filter.all"), i18n.T("mail.filter.unread")))
+	if kit.Tabs(c, &p.filter, kit.TabsOpts{}, kit.TabLabels(i18n.T("mail.filter.all"), i18n.T("mail.filter.unread"))).Changed() {
+		p.main.kept = "" // the filter chosen applies to the mail open too
+	}
 }
 
 // searchHint is the line under the search box: what was found, in which
@@ -1217,7 +1268,8 @@ func (p *mailPage) listView(c *ui.Context) {
 		// The list's end is the end of the rows it shows, not of the mail: under
 		// the unread filter an empty list means nothing unread is loaded, and
 		// paging the rest of the mail in would flip this state on every page.
-		if len(es) > 0 || paging {
+		// Nor is one holding only the open mail, kept there though read.
+		if slices.ContainsFunc(rows, func(it mailItem) bool { return p.filter == 0 || it.Unread > 0 }) || paging {
 			p.loadMore()
 		}
 		p.loadOlder()
