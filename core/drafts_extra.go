@@ -247,7 +247,7 @@ func (s *Service) DeleteDraftIfEmpty(ctx context.Context, id, revision int64) (d
 // (else ErrStaleDraft, nothing added); it returns the new revision. With
 // inline, it adds an image for the body to show (AddAttachment).
 func (s *Service) AddAttachmentAt(ctx context.Context, draftID, revision int64, srcPath string, inline bool) (DraftAttachment, int64, error) {
-	if err := s.auditMCPDraft(ctx, "AddAttachmentAt", draftID); err != nil {
+	if err := s.auditMCPDraft(ctx, "AddAttachmentAt", draftID, s.draftFound(ctx), draftID); err != nil {
 		return DraftAttachment{}, 0, err
 	}
 	return s.addAttachmentFile(ctx, draftID, max(revision, 0), srcPath, inline)

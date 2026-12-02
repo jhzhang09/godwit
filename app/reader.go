@@ -888,7 +888,7 @@ func (a *App) openOrPreviewAttachment(att core.AttachmentInfo, preview bool) {
 			if err != nil {
 				return err
 			}
-			dst = filepath.Join(dir, core.FileName(att.Filename, "attachment"))
+			dst = filepath.Join(dir, att.Name())
 			return copyFile(src, dst)
 		})
 		if err != nil {
@@ -906,7 +906,7 @@ func (a *App) saveAttachment(att core.AttachmentInfo) {
 	plat := a.plat
 	var dst string
 	a.do(func(context.Context) (err error) {
-		dst, err = plat.SaveFile(core.FileName(att.Filename, "attachment"))
+		dst, err = plat.SaveFile(att.Name())
 		return err
 	}, func(err error) {
 		if err != nil || dst == "" {
@@ -1035,7 +1035,7 @@ func replaceFile(src, dst string) error {
 func (a *App) writeAttachmentsToDir(ctx context.Context, dir string, items []core.AttachmentInfo, mode attConflictMode, existing map[string]bool) (int, error) {
 	var ids []int64
 	for _, att := range items {
-		name := core.FileName(att.Filename, "attachment")
+		name := att.Name()
 		if mode == attConflictSkip && existing[name] {
 			continue
 		}
@@ -1059,7 +1059,7 @@ func (a *App) writeAttachmentsToDir(ctx context.Context, dir string, items []cor
 		if err := ctx.Err(); err != nil { // the stream still hands over what it had buffered: a cancel stops at the file in hand
 			return err
 		}
-		name := core.FileName(info.Filename, "attachment")
+		name := info.Name()
 		if mode == attConflictReplace && existing[name] && !sameWritten(name) {
 			dst := filepath.Join(dir, name)
 			if err := replaceFile(src, dst); err != nil {
@@ -1119,7 +1119,7 @@ func (r *reader) saveAttachments(msgID int64, items []core.AttachmentInfo) {
 		existing = map[string]bool{}
 		var conflictFiles []os.FileInfo
 		for _, att := range items {
-			name := core.FileName(att.Filename, "attachment")
+			name := att.Name()
 			st, err := os.Lstat(filepath.Join(dir, name))
 			if err != nil {
 				continue
@@ -1287,6 +1287,7 @@ func (r *reader) draw(c *ui.Context, next *session) {
 		col.Children(func() {
 			kit.Alert(c, kit.ToneDanger, humanize(r.loadErr), func() {
 				kit.Button(c, i18n.T("common.retry"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).OnClick(func() { r.sync(true) })
+				r.p.a.reportButton(c, r.loadErr, kit.ToneDanger)
 			})
 		})
 		return
@@ -2285,6 +2286,7 @@ func (r *reader) message(c *ui.Context, m core.MessageSummary) {
 			case b != nil && b.err != nil && !b.read.loading:
 				kit.Alert(c, kit.ToneDanger, humanize(b.err), func() {
 					kit.Button(c, i18n.T("common.retry"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: kit.ToneDanger}).Shrink(0).OnClick(func() { r.loadBody(m.ID) })
+					r.p.a.reportButton(c, b.err, kit.ToneDanger)
 				})
 				return
 			case b == nil || !b.ready:
@@ -2482,7 +2484,7 @@ func (r *reader) attachments(c *ui.Context, b *msgBody) {
 		ui.Row(c).FillWidth().Wrap().Gap(th.Space(2)).Children(func() {
 			for _, att := range files {
 				c := c.Key(att.ID)
-				name := core.FileName(att.Filename, "attachment")
+				name := att.Name()
 				checked := multi && b.attSel[att.ID]
 				chip := ui.Row(c).Width(theme.AttachmentWidth).Gap(th.Space(1.5)).Padding(th.Space(2), th.Space(2.5)).
 					Radius(t.Radius.Lg).AlignItems(ui.Center)
@@ -2522,7 +2524,7 @@ func (r *reader) attachments(c *ui.Context, b *msgBody) {
 						}
 					}
 					kit.Pressable(c, kit.PressableOpts{OnClick: func() { r.p.a.openAttachment(att) }}).Grow(1).Shrink(1).Gap(th.Space(2.5)).Children(func() {
-						if img := r.p.a.typeIcon(iconExt(att.Filename)); img != nil {
+						if img := r.p.a.typeIcon(iconExt(name)); img != nil {
 							ui.Image(c, img).Size(th.Space(8.5), th.Space(8.5)).Fit(ui.Contain).Shrink(0)
 						} else {
 							kit.Tile(c, th.Space(7), th.Space(8.5), kit.ToneTint).Children(func() {
@@ -2562,17 +2564,20 @@ func (r *reader) attachments(c *ui.Context, b *msgBody) {
 }
 
 // fileKind is a short type for an attachment's icon: its extension, else
-// its media subtype.
+// its media subtype when that fits the tile, else "FILE".
 func fileKind(att core.AttachmentInfo) string {
-	return fileKindParts(att.Filename, att.ContentType)
+	return fileKindParts(att.Name(), att.ContentType)
 }
 
 func fileKindParts(filename, contentType string) string {
 	if ext := strings.TrimPrefix(filepath.Ext(filename), "."); ext != "" && len(ext) <= 4 {
 		return strings.ToUpper(ext)
 	}
-	_, sub, _ := strings.Cut(contentType, "/")
-	return strings.ToUpper(cmp.Or(sub, "FILE"))
+	// A subtype as long as "octet-stream" overflows the tile (#942).
+	if _, sub, _ := strings.Cut(contentType, "/"); sub != "" && len(sub) <= 4 {
+		return strings.ToUpper(sub)
+	}
+	return "FILE"
 }
 
 // typeIconPx is the size typeIcon asks for: sharp at up to 4x for the

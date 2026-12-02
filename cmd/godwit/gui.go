@@ -32,8 +32,15 @@ import (
 // is how far the close button sits from the window's left edge.
 const trafficLightSize, trafficLightInset = 14, 16
 
-// windowOptions is the main window on goos.
-func windowOptions(goos string) mygo.WindowOptions {
+// micaBuild is the first Windows build with DWM system backdrops (Windows 11
+// 22H2), MyGo's own test for drawing a window's Mica. Before it, a window
+// asked for Mica shows none, so what the view leaves transparent (the window
+// fill in the dark, the pages' ?material tint) shows white: ask for none, and
+// the views draw the opaque window color as on Linux.
+const micaBuild = 22621
+
+// windowOptions is the main window on goos, Windows' build number build.
+func windowOptions(goos string, build uint32) mygo.WindowOptions {
 	o := mygo.WindowOptions{Title: "Godwit", Width: 1280, Height: 820, MinWidth: 960, MinHeight: 600, StateKey: "main",
 		TitleBarStyle: mygo.TitleBarHiddenInset}
 	switch goos {
@@ -44,7 +51,10 @@ func windowOptions(goos string) mygo.WindowOptions {
 		o.Transparent = true
 		o.TrafficLightPosition = &mygo.Point{X: trafficLightInset, Y: (theme.TopBarHeight - trafficLightSize) / 2}
 	case "windows":
-		o.Vibrancy, o.TitleBarHeight = mygo.VibrancyMica, 40
+		o.TitleBarHeight = 40
+		if build >= micaBuild {
+			o.Vibrancy = mygo.VibrancyMica
+		}
 	}
 	return o
 }
@@ -64,6 +74,17 @@ func uiLocale(preference, system string) string {
 // RecentLog, so RecentLog comes first and stderr's failures are dropped.
 func logOutput(stderr io.Writer) io.Writer {
 	return io.MultiWriter(app.RecentLog, bestEffort{stderr})
+}
+
+// backendLost says the backend went away and offers to report it, with the
+// log the backend left on disk (core.LogFile): its own is gone with it.
+func backendLost(dataDir string) {
+	r, err := mygo.Dialog.Message(mygo.MessageOptions{Type: mygo.MessageError, // as Dialog.Error lays it out
+		Message: "Godwit", Detail: i18n.T("app.backend_lost"), Buttons: []string{i18n.T("common.close"), i18n.T("error.report")},
+		DefaultButton: 0, CancelButton: 0})
+	if err == nil && r.Button == 1 {
+		_ = mygo.Shell.OpenExternal(app.ReportURL(i18n.T("app.backend_lost"), core.ReadLogTail(dataDir, core.RecentLogMax)))
+	}
 }
 
 // bestEffort writes to w and reports success whatever w says.
@@ -319,7 +340,7 @@ func gui(ctx context.Context, dataDir, open string) int {
 				}
 				watchBackend(client, &quitting, func() {
 					mygo.RunOnMain(func() {
-						mygo.Dialog.Error("Godwit", i18n.T("app.backend_lost"))
+						backendLost(dataDir)
 						os.Exit(1) // nothing left to save to; the next start starts a backend again
 					})
 				})
@@ -346,7 +367,7 @@ func gui(ctx context.Context, dataDir, open string) int {
 					setLanguage(uiLang)
 					i18n.SetLanguage(mygo.App.Locale())
 
-					opts := windowOptions(runtime.GOOS)
+					opts := windowOptions(runtime.GOOS, windowsBuild())
 					bench.configureWindow(&opts)
 					quitAsked := false // a quit closes the compose windows: their going is not the window's close
 					var mc *mainClose  // set below, before any compose window opens

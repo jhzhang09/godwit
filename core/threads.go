@@ -24,7 +24,7 @@ type View struct {
 
 // ThreadSummary is a conversation as listed. Count, Unread and Flagged cover the whole thread.
 type ThreadSummary struct {
-	ID               int64
+	ID, AccountID    int64
 	Subject, Snippet string
 	From             string
 	Participants     []string
@@ -66,18 +66,20 @@ func (s *Service) ListThreads(ctx context.Context, v View, cursor string, limit 
 	if err != nil {
 		return ThreadPage{}, err
 	}
-	where := "EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND " + cond + ")"
+	sc := s.accessScope(ctx)
+	where := "EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND " + cond + " AND " + sc.messages("m") + ") AND " + sc.folder(v.FolderID)
+	last := sc.lastDate("t") // the mail in the scope's: so a page is ordered, and a cursor reads
 	if cursor != "" {
 		d, id, err := decodeCursor(cursor)
 		if err != nil {
 			return ThreadPage{}, err
 		}
-		where += " AND (t.last_date < ? OR (t.last_date = ? AND t.id < ?))"
+		where += " AND (" + last + " < ? OR (" + last + " = ? AND t.id < ?))"
 		args = append(args, d, d, id)
 	}
 	limit = clampLimit(limit)
-	rows, err := s.db.Query(ctx, "SELECT t.id, t.subject, t.last_date FROM threads t WHERE "+where+
-		" ORDER BY t.last_date DESC, t.id DESC LIMIT ?", append(args, limit+1)...)
+	rows, err := s.db.Query(ctx, "SELECT t.id, "+sc.subject("t")+", "+last+", t.account_id FROM threads t WHERE "+where+
+		" ORDER BY "+last+" DESC, t.id DESC LIMIT ?", append(args, limit+1)...)
 	if err != nil {
 		return ThreadPage{}, err
 	}
@@ -88,9 +90,9 @@ func (s *Service) ListThreads(ctx context.Context, v View, cursor string, limit 
 			page.NextCursor = encodeCursor(last.LastDate.Unix(), last.ID)
 			break
 		}
-		page.Items = append(page.Items, ThreadSummary{ID: store.Int(r[0]), Subject: store.Str(r[1]), LastDate: time.Unix(store.Int(r[2]), 0)})
+		page.Items = append(page.Items, ThreadSummary{ID: store.Int(r[0]), AccountID: store.Int(r[3]), Subject: store.Str(r[1]), LastDate: time.Unix(store.Int(r[2]), 0)})
 	}
-	if err := s.fillThreads(ctx, page.Items, ""); err != nil {
+	if err := s.fillThreads(ctx, page.Items, sc.messages("m")); err != nil { // counts, snippet and people of the mail in the scope
 		return ThreadPage{}, err
 	}
 	s.prioritizeSMIMEThreads(page.Items)
@@ -113,7 +115,7 @@ func (s *Service) fillThreads(ctx context.Context, items []ThreadSummary, only s
 	}
 	ms, err := s.db.Query(ctx, `SELECT thread_id, from_addr, snippet, flags, has_attachments, auth_results, security_status, security_reason, security_scanned_at,
 		(SELECT email FROM accounts WHERE id = m.account_id),
-		(SELECT COALESCE(NULLIF(role_override, ''), role, '') FROM folders WHERE id = `+shownFolder+`), `+shownFolders+` FROM messages m
+		(SELECT COALESCE(NULLIF(role_override, ''), role, '') FROM folders WHERE id = `+shownFolder+`), `+shownFolders+`, m.account_id FROM messages m
 		WHERE thread_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`) AND `+notPurgedCond+only+` ORDER BY date DESC, id DESC`, ids...)
 	if err != nil {
 		return err
@@ -138,6 +140,9 @@ func (s *Service) fillThreads(ctx context.Context, items []ThreadSummary, only s
 	seen := map[string]bool{}
 	for _, r := range ms.Values {
 		t := &items[idx[store.Int(r[0])]]
+		if t.AccountID == 0 {
+			t.AccountID = store.Int(r[12])
+		}
 		fromAddr := store.Str(r[1])
 		secStatus := store.Str(r[6])
 		secReason := store.Str(r[7])
@@ -183,7 +188,8 @@ func (s *Service) fillThreads(ctx context.Context, items []ThreadSummary, only s
 
 // GetThread returns the thread's messages by date ascending.
 func (s *Service) GetThread(ctx context.Context, id int64) (Thread, error) {
-	rows, err := s.db.Query(ctx, "SELECT t.subject, a.email, a.id FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?", id)
+	sc := s.accessScope(ctx)
+	rows, err := s.db.Query(ctx, "SELECT "+sc.subject("t")+", a.email, a.id FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ? AND "+sc.threads("t"), id)
 	if err != nil {
 		return Thread{}, err
 	}
@@ -195,7 +201,7 @@ func (s *Service) GetThread(ctx context.Context, id int64) (Thread, error) {
 	if err != nil {
 		return Thread{}, err
 	}
-	ms, err := s.db.Query(ctx, "SELECT "+msgCols+", m.in_reply_to, m.refs, m.reply_to FROM messages m WHERE m.thread_id = ? AND "+notPurgedCond+" ORDER BY m.date, m.id", id)
+	ms, err := s.db.Query(ctx, "SELECT "+msgCols+", m.in_reply_to, m.refs, m.reply_to FROM messages m WHERE m.thread_id = ? AND "+notPurgedCond+" AND "+sc.messages("m")+" ORDER BY m.date, m.id", id)
 	if err != nil {
 		return Thread{}, err
 	}
@@ -217,7 +223,7 @@ func (s *Service) GetThread(ctx context.Context, id int64) (Thread, error) {
 		return Thread{}, err
 	}
 	ds, err := s.db.Query(ctx, `SELECT d.id FROM drafts d JOIN messages m ON m.id = d.source_message_id
-		WHERE m.thread_id = ? AND d.from_program = 1 AND d.id NOT IN (SELECT draft_id FROM outbox WHERE draft_id IS NOT NULL) ORDER BY d.id`, id)
+		WHERE m.thread_id = ? AND d.from_program = 1 AND `+sc.drafts("d")+` AND d.id NOT IN (SELECT draft_id FROM outbox WHERE draft_id IS NOT NULL) ORDER BY d.id`, id)
 	if err != nil {
 		return Thread{}, err
 	}

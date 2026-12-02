@@ -22,7 +22,7 @@ import (
 const maxBody = 64 << 10
 
 var tools = []tool{
-	{"list_accounts", "List the mail accounts: ID, address, name and which one is the default.", true,
+	{"list_accounts", "List the mail accounts these tools can reach: ID, address, name and which one is the default.", true,
 		`{"type":"object","additionalProperties":false}`, listAccounts},
 	{"list_folders", "List an account's folders with their IDs, roles and unread counts.", true,
 		`{"type":"object","properties":{"account_id":{"type":"integer","minimum":1}},"required":["account_id"],"additionalProperties":false}`, listFolders},

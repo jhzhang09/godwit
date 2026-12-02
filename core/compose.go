@@ -71,7 +71,8 @@ var ErrStaleDraft = errors.New("draft changed since it was loaded")
 // checkWritable is ErrStaleDraft while an outbox item holds the draft. The
 // caller holds editMu, so no Send queues the draft until it unlocks.
 func (s *Service) checkWritable(ctx context.Context, draftID int64) error {
-	rows, err := s.db.Query(ctx, "SELECT 1 FROM outbox WHERE draft_id = ? LIMIT 1", draftID)
+	rows, err := s.db.Query(ctx, "SELECT 1 FROM outbox WHERE draft_id = ? AND EXISTS (SELECT 1 FROM drafts d WHERE d.id = outbox.draft_id AND "+
+		s.accessScope(ctx).drafts("d")+") LIMIT 1", draftID)
 	if err != nil {
 		return err
 	}
@@ -113,11 +114,14 @@ func nullID(id int64) any {
 // its non-inline attachments, downloading them if needed. The account signature
 // ends the body.
 func (s *Service) NewDraft(ctx context.Context, accountID int64, mode string, sourceMessageID int64) (Draft, error) {
-	if err := s.auditMCPDraft(ctx, "NewDraft", sourceMessageID); err != nil {
-		return Draft{}, err
+	if mode == "new" { // a new draft has no source, so an unused ID must not decide its audit
+		sourceMessageID = 0
 	}
 	sourceMessageID, err := s.resolveID(ctx, sourceMessageID)
 	if err != nil {
+		return Draft{}, err
+	}
+	if err := s.auditMCPDraft(ctx, "NewDraft", sourceMessageID, s.newDraftFound(ctx), accountID, sourceMessageID, sourceMessageID); err != nil {
 		return Draft{}, err
 	}
 	// Resolve the source message and its inline images before locking sigMu so
@@ -344,7 +348,7 @@ func signatureHTML(sig string, cids map[string]bool, delim bool) string {
 // sourceMessage rebuilds what replying and forwarding need from the stored message.
 func (s *Service) sourceMessage(ctx context.Context, accountID, id int64) (*mail.Parsed, []DecryptedInlineImage, error) {
 	rows, err := s.db.Query(ctx, `SELECT message_id, subject, from_addr, reply_to, to_addrs, cc_addrs, date, body_text, body_html
-		FROM messages WHERE id = ? AND (account_id = ? OR account_id IN (SELECT id FROM accounts WHERE kind = ?))`, id, accountID, KindLocalArchive) // a local archive's mail is answered from another account (ADR 0036)
+		FROM messages m WHERE id = ? AND (account_id = ? OR account_id IN (SELECT id FROM accounts WHERE kind = ?)) AND `+s.accessScope(ctx).messages("m"), id, accountID, KindLocalArchive) // a local archive's mail is answered from another account (ADR 0036)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -390,19 +394,42 @@ func (s *Service) copyAttachments(ctx context.Context, draftID, messageID int64)
 // HTML is sanitized for composing (no scripts, handlers or remote resources).
 // Attachments are changed with AddAttachment and RemoveAttachment.
 func (s *Service) SaveDraft(ctx context.Context, d Draft) (Draft, error) {
-	if err := s.auditMCPDraft(ctx, "SaveDraft", d.ID); err != nil {
+	found, args := s.draftFound(ctx), []any{d.ID}
+	if d.ID == 0 {
+		found, args = s.newDraftFound(ctx), []any{d.AccountID, d.SourceMessageID, d.SourceMessageID}
+	}
+	if err := s.auditMCPDraft(ctx, "SaveDraft", d.ID, found, args...); err != nil {
 		return Draft{}, err
 	}
 	return s.saveDraft(ctx, d)
 }
 
 // auditMCPDraft audits godwit mcp's draft calls (the mcp role) before they
-// run; drafts by the other roles and the engine are not audited.
-func (s *Service) auditMCPDraft(ctx context.Context, action string, target int64) error {
-	if e, ok := apiAudit(ctx, action, target); ok && e.Source == AuditMCP {
-		return s.gateway().Record(ctx, e)
+// run, once the query found finds what they write in the scope: a call on
+// what is outside it, as on what does not exist, is not audited (ADR 0045).
+// Drafts by the other roles and the engine are not audited.
+func (s *Service) auditMCPDraft(ctx context.Context, action string, target int64, found string, args ...any) error {
+	e, ok := apiAudit(ctx, action, target)
+	if !ok || e.Source != AuditMCP {
+		return nil
 	}
-	return nil
+	rows, err := s.db.Query(ctx, found, args...)
+	if err != nil || len(rows.Values) == 0 {
+		return err
+	}
+	return s.gateway().Record(ctx, e)
+}
+
+// draftFound finds draft ? in the scope.
+func (s *Service) draftFound(ctx context.Context) string {
+	return "SELECT 1 FROM drafts d WHERE d.id = ? AND " + s.accessScope(ctx).drafts("d")
+}
+
+// newDraftFound finds account ? in the scope, and the source message ? (0: none) too.
+func (s *Service) newDraftFound(ctx context.Context) string {
+	sc := s.accessScope(ctx)
+	return "SELECT 1 FROM accounts a WHERE a.id = ? AND " + sc.accounts("a.id") +
+		" AND (? = 0 OR EXISTS (SELECT 1 FROM messages m WHERE m.id = ? AND " + sc.messages("m") + "))"
 }
 
 type programKey struct{}
@@ -462,6 +489,15 @@ func (s *Service) saveDraftWithImages(ctx context.Context, d Draft, imgs []mail.
 		if local, err := s.localArchive(ctx, d.AccountID); local || err != nil {
 			return Draft{}, cmp.Or(err, ErrLocalArchive)
 		}
+		if d.SourceMessageID != 0 { // outside the mcp scope as missing (ADR 0045): a reply would carry its headers
+			rows, err := s.db.Query(ctx, "SELECT 1 FROM messages m WHERE m.id = ? AND "+s.accessScope(ctx).messages("m"), d.SourceMessageID)
+			if err != nil {
+				return Draft{}, err
+			}
+			if len(rows.Values) == 0 {
+				return Draft{}, fmt.Errorf("message %d not found", d.SourceMessageID)
+			}
+		}
 		r, err := s.db.Execute(ctx, `INSERT INTO drafts(account_id, mode, source_message_id, to_addrs, cc_addrs, bcc_addrs,
 			reply_to, subject, body_html, updated_at, from_program) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			d.AccountID, d.Mode, nullID(d.SourceMessageID), encodeList(d.To), encodeList(d.Cc), encodeList(d.Bcc),
@@ -478,8 +514,9 @@ func (s *Service) saveDraftWithImages(ctx context.Context, d Draft, imgs []mail.
 	if err := s.checkWritable(ctx, d.ID); err != nil {
 		return Draft{}, err
 	}
+	inScope := s.accessScope(ctx).drafts("drafts")
 	q, args := `UPDATE drafts SET to_addrs = ?, cc_addrs = ?, bcc_addrs = ?, reply_to = ?, subject = ?,
-		body_html = ?, updated_at = ?, revision = revision + 1, from_program = MAX(from_program, ?) WHERE id = ?`,
+		body_html = ?, updated_at = ?, revision = revision + 1, from_program = MAX(from_program, ?) WHERE id = ? AND `+inScope,
 		[]any{encodeList(d.To), encodeList(d.Cc), encodeList(d.Bcc), d.ReplyTo, d.Subject, d.HTML, now, fromProgram(ctx), d.ID}
 	if d.Revision != 0 {
 		q, args = q+" AND revision = ?", append(args, d.Revision)
@@ -489,7 +526,7 @@ func (s *Service) saveDraftWithImages(ctx context.Context, d Draft, imgs []mail.
 		return Draft{}, err
 	}
 	if r.Changes == 0 && d.Revision != 0 {
-		rows, err := s.db.Query(ctx, "SELECT 1 FROM drafts WHERE id = ?", d.ID)
+		rows, err := s.db.Query(ctx, "SELECT 1 FROM drafts WHERE id = ? AND "+inScope, d.ID)
 		if err != nil {
 			return Draft{}, err
 		}
@@ -512,7 +549,7 @@ func (s *Service) saveDraftWithImages(ctx context.Context, d Draft, imgs []mail.
 // ListDrafts returns the account's drafts, most recently saved first. Drafts
 // in the outbox are not listed.
 func (s *Service) ListDrafts(ctx context.Context, accountID int64) ([]Draft, error) {
-	rows, err := s.db.Query(ctx, `SELECT id FROM drafts WHERE account_id = ?
+	rows, err := s.db.Query(ctx, `SELECT id FROM drafts WHERE account_id = ? AND `+s.accessScope(ctx).drafts("drafts")+`
 		AND id NOT IN (SELECT draft_id FROM outbox WHERE draft_id IS NOT NULL) ORDER BY updated_at DESC, id DESC`, accountID)
 	if err != nil {
 		return nil, err
@@ -565,7 +602,7 @@ func (s *Service) DraftForApproval(ctx context.Context, approvalID int64) (int64
 // read, covering rows stored before SaveDraft sanitized.
 func (s *Service) GetDraft(ctx context.Context, id int64) (Draft, error) {
 	rows, err := s.db.Query(ctx, `SELECT account_id, mode, source_message_id, to_addrs, cc_addrs, bcc_addrs, reply_to,
-		subject, body_html, updated_at, revision, from_program, scheduled_for FROM drafts WHERE id = ?`, id)
+		subject, body_html, updated_at, revision, from_program, scheduled_for FROM drafts WHERE id = ? AND `+s.accessScope(ctx).drafts("drafts"), id)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -603,7 +640,7 @@ func (s *Service) draftDir(id int64) string {
 // counts toward the message's limit like any attachment's. The same image
 // added again is the attachment it already is.
 func (s *Service) AddAttachment(ctx context.Context, draftID int64, srcPath string, inline bool) (DraftAttachment, error) {
-	if err := s.auditMCPDraft(ctx, "AddAttachment", draftID); err != nil {
+	if err := s.auditMCPDraft(ctx, "AddAttachment", draftID, s.draftFound(ctx), draftID); err != nil {
 		return DraftAttachment{}, err
 	}
 	a, _, err := s.addAttachmentFile(ctx, draftID, -1, srcPath, inline)
@@ -697,7 +734,7 @@ func (s *Service) addAttachment(ctx context.Context, draftID, rev int64, filenam
 
 // draftRevision is the draft's stored revision.
 func (s *Service) draftRevision(ctx context.Context, draftID int64) (int64, error) {
-	rows, err := s.db.Query(ctx, "SELECT revision FROM drafts WHERE id = ?", draftID)
+	rows, err := s.db.Query(ctx, "SELECT revision FROM drafts WHERE id = ? AND "+s.accessScope(ctx).drafts("drafts"), draftID)
 	if err != nil {
 		return 0, err
 	}

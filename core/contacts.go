@@ -218,6 +218,7 @@ func (s *Service) enabledCardComponents(ctx context.Context, skip map[string]boo
 		FROM address_book_cards c
 		JOIN address_book_collections col ON col.id = c.collection_id AND col.enabled = 1
 		JOIN address_books ab ON ab.id = col.address_book_id
+		WHERE `+s.accessScope(ctx).books("ab")+`
 		ORDER BY `+abPriority+`, col.id ASC, c.href ASC`)
 	if err != nil || len(cardRows.Values) == 0 {
 		return nil, nil, err
@@ -397,9 +398,9 @@ func (s *Service) contacts(ctx context.Context, accountID int64) ([]Contact, err
 	if err != nil {
 		return nil, err
 	}
-	acc, accArgs := "", []any(nil)
+	acc, accArgs := " AND "+s.accessScope(ctx).messages("m"), []any(nil)
 	if accountID != 0 {
-		acc, accArgs = " AND m.account_id = ?", []any{accountID}
+		acc, accArgs = acc+" AND m.account_id = ?", []any{accountID}
 	}
 	from := " FROM messages m WHERE " + shownFolder + " IS NOT NULL AND NOT " + shownIn("("+placeholders(len(left))+")") + acc
 	args := append(slices.Clone(left), accArgs...)

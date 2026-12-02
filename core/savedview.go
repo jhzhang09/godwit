@@ -281,11 +281,15 @@ type viewEval struct {
 
 func (s *Service) newViewEval(ctx context.Context) (*viewEval, error) {
 	now := s.clk().Now().Unix()
-	statuses, err := s.replyStatuses(ctx, now)
+	roles, err := s.folderRoles(ctx)
 	if err != nil {
 		return nil, err
 	}
-	roles, err := s.folderRoles(ctx)
+	people, err := s.mailPeople(ctx, roles)
+	if err != nil {
+		return nil, err
+	}
+	statuses, err := s.replyStatusesWith(ctx, now, roles, people)
 	if err != nil {
 		return nil, err
 	}
@@ -301,13 +305,9 @@ func (s *Service) newViewEval(ctx context.Context) (*viewEval, error) {
 	slices.Sort(out)
 	inSent := strings.Join(sent, ",")
 	unread := `instr(COALESCE(m.flags, ''), '\Seen') = 0 AND NOT ` + shownIn("("+inSent+")")
-	notIn := notPurgedCond
+	notIn := notPurgedCond + " AND " + s.accessScope(ctx).messages("m") // a view's members, groups and counts come of the mail in the scope
 	if len(out) > 0 {
 		notIn += " AND NOT " + shownIn("("+strings.Join(out, ",")+")")
-	}
-	people, err := s.mailPeople(ctx, roles)
-	if err != nil {
-		return nil, err
 	}
 	addrs := make([]string, 0, len(people.known)+len(people.own))
 	for a := range people.known {
@@ -552,9 +552,11 @@ func (s *Service) placed(ctx context.Context, e *viewEval, viewID int64, d Saved
 		}
 		groupCase = "CASE " + strings.Join(whens, " ") + " ELSE -1 END"
 	}
-	cols := []string{"t.id", "COALESCE(t.last_date, 0)", groupCase + " AS g", e.inThread(e.unread), addedSQL}
+	sc := s.accessScope(ctx)
+	last := sc.lastDate("t") // of the mail in the scope
+	cols := []string{"t.id", "COALESCE(" + last + ", 0)", groupCase + " AS g", e.inThread(e.unread), addedSQL}
 	args = append(args, addedArg)
-	where := e.inThread("1")
+	where := e.inThread("1") + " AND " + sc.threads("t")
 	if needsStatus(d.Match, d.Conditions) {
 		// Only conversations with a 回复状态 can meet them, so all history isn't walked.
 		ids := slices.Clone(exceptions[ViewExceptionAdded])
@@ -573,7 +575,7 @@ func (s *Service) placed(ctx context.Context, e *viewEval, viewID int64, d Saved
 	args = append(append(args, a...), addedArg)
 	where += " AND t.id NOT IN (SELECT value FROM json_each(?))"
 	args = append(args, intList(exceptions[ViewExceptionRemoved]))
-	rows, err := s.db.Query(ctx, "SELECT "+strings.Join(cols, ", ")+" FROM threads t WHERE "+where+" ORDER BY t.last_date DESC, t.id DESC", args...)
+	rows, err := s.db.Query(ctx, "SELECT "+strings.Join(cols, ", ")+" FROM threads t WHERE "+where+" ORDER BY "+last+" DESC, t.id DESC", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -745,7 +747,7 @@ func (s *Service) threadSubjects(ctx context.Context, items []ThreadSummary) (ma
 	for i, t := range items {
 		args[i] = t.ID
 	}
-	rows, err := s.db.Query(ctx, "SELECT id, subject FROM threads WHERE id IN ("+placeholders(len(args))+")", args...)
+	rows, err := s.db.Query(ctx, "SELECT t.id, "+s.accessScope(ctx).subject("t")+" FROM threads t WHERE t.id IN ("+placeholders(len(args))+")", args...)
 	if err != nil {
 		return nil, err
 	}

@@ -117,7 +117,14 @@ func (s *Service) mailPeople(ctx context.Context, roles map[int64]string) (mailP
 			sent = append(sent, id)
 		}
 	}
-	rows, err := s.db.Query(ctx, "SELECT from_addr, to_addrs, cc_addrs FROM messages m WHERE "+shownIn("(SELECT value FROM json_each(?))")+" ORDER BY date DESC LIMIT ?", intList(sent), sentMailRead)
+	if len(sent) == 0 {
+		return p, nil
+	}
+	// To the mcp role, only the sent mail in its scope says who the user wrote to.
+	rows, err := s.db.Query(ctx, `SELECT m.from_addr, m.to_addrs, m.cc_addrs
+		FROM message_locations l JOIN messages m ON m.id = l.message_id
+		WHERE l.folder_id IN (SELECT value FROM json_each(?)) AND l.shown = 1 AND `+s.accessScope(ctx).messages("m")+`
+		ORDER BY l.date DESC LIMIT ?`, intList(sent), sentMailRead)
 	if err != nil {
 		return p, err
 	}
@@ -137,7 +144,6 @@ func (p mailPeople) mine(m *logicalMail) bool { return m.in("sent") || p.own[own
 // are read, never stored, so that the passage of time needs no job. Only those
 // active in the last replyStatusDays days can have one.
 func (s *Service) replyStatuses(ctx context.Context, now int64) (map[int64]replyStatus, error) {
-	cutoff := now - replyStatusDays*86400
 	roles, err := s.folderRoles(ctx)
 	if err != nil {
 		return nil, err
@@ -146,7 +152,13 @@ func (s *Service) replyStatuses(ctx context.Context, now int64) (map[int64]reply
 	if err != nil {
 		return nil, err
 	}
-	threads, err := s.logicalMails(ctx, roles, "t.last_date >= ?", cutoff)
+	return s.replyStatusesWith(ctx, now, roles, people)
+}
+
+func (s *Service) replyStatusesWith(ctx context.Context, now int64, roles map[int64]string, people mailPeople) (map[int64]replyStatus, error) {
+	cutoff := now - replyStatusDays*86400
+	// To the mcp role a conversation is its mail in the scope: a reply outside it never shows in its status.
+	threads, err := s.logicalMails(ctx, roles, "t.last_date >= ? AND "+s.accessScope(ctx).messages("m"), cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -214,10 +226,13 @@ func (s *Service) logicalMails(ctx context.Context, roles map[int64]string, cond
 	return threads, nil
 }
 
-// repliedAt is, by conversation, when a reply was last queued here (not failed).
+// repliedAt is, by conversation, when a reply was last queued here (not
+// failed). To the mcp role, only of the accounts given whole: of one given in
+// part, the reply shows once its copy in a chosen folder does.
 func (s *Service) repliedAt(ctx context.Context) (map[int64]int64, error) {
 	replied, err := s.db.Query(ctx, `SELECT r.thread_id, max(r.at) FROM reply_records r LEFT JOIN outbox o ON o.id = r.outbox_id
-		WHERE COALESCE(o.state, '') != 'failed' GROUP BY r.thread_id`)
+		WHERE COALESCE(o.state, '') != 'failed' AND EXISTS (SELECT 1 FROM threads t WHERE t.id = r.thread_id AND `+s.accessScope(ctx).in("t.account_id")+`)
+		GROUP BY r.thread_id`)
 	if err != nil {
 		return nil, err
 	}

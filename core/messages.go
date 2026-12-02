@@ -77,6 +77,23 @@ type AttachmentInfo struct {
 	Inline                bool
 }
 
+// Name is the file name the attachment is saved and opened under: its own,
+// made safe by FileName, or "attachment" when the sender gave none. A
+// forwarded message (message/rfc822) gets an .eml extension when its name
+// lacks one, as senders often leave it unnamed or name it after the subject
+// alone, and without one the system has no application to open it with (#942).
+func (a AttachmentInfo) Name() string {
+	switch strings.ToLower(a.ContentType) {
+	case "message/rfc822", "message/global":
+		name := FileName(a.Filename, "attachment")
+		if !strings.HasSuffix(strings.ToLower(name), ".eml") {
+			name += ".eml"
+		}
+		return name
+	}
+	return FileName(a.Filename, "attachment")
+}
+
 const msgCols = `m.id, m.thread_id, ` + shownFolder + `, m.subject, m.from_addr, m.snippet, m.to_addrs, m.cc_addrs, m.date, m.flags, m.has_attachments, m.auth_results, m.security_status, m.security_reason, m.security_scanned_at, ` + shownFolders
 
 var msgColCount = strings.Count(msgCols, ",") + 1
@@ -127,7 +144,7 @@ func (s *Service) addressBookNames(ctx context.Context, keys []string) (map[stri
 			JOIN address_book_cards c ON c.id = e.card_id
 			JOIN address_book_collections col ON col.id = c.collection_id AND col.enabled = 1
 			JOIN address_books ab ON ab.id = col.address_book_id
-			WHERE e.addr_key IN (`+placeholders(len(c))+`) AND c.fn <> ''
+			WHERE e.addr_key IN (`+placeholders(len(c))+`) AND c.fn <> '' AND `+s.accessScope(ctx).books("ab")+`
 			ORDER BY `+abPriority+`, col.id ASC, c.href ASC`, args...)
 		if err != nil {
 			return nil, err
@@ -317,6 +334,8 @@ func (s *Service) ListMessages(ctx context.Context, v View, cursor string, limit
 		from, date, id = "message_locations l JOIN messages m ON m.id = l.message_id", "l.date", "l.message_id"
 		cond, args = "l.folder_id = ? AND l.shown = 1 AND "+notPurgedCond, []any{v.FolderID}
 	}
+	sc := s.accessScope(ctx)
+	cond += " AND " + sc.messages("m") + " AND " + sc.folder(v.FolderID)
 	if cursor != "" {
 		d, i, err := decodeCursor(cursor)
 		if err != nil {
@@ -424,7 +443,7 @@ func (s *Service) withSenders(ctx context.Context, q SearchQuery) (SearchQuery, 
 
 // searchMessages lists the messages (alias m) matching cond, newest first.
 func (s *Service) searchMessages(ctx context.Context, cond string, args []any, limit int) ([]MessageSummary, error) {
-	rows, err := s.db.Query(ctx, "SELECT "+msgCols+" FROM messages m WHERE "+cond+" ORDER BY m.date DESC, m.id DESC LIMIT ?",
+	rows, err := s.db.Query(ctx, "SELECT "+msgCols+" FROM messages m WHERE ("+cond+") AND "+s.accessScope(ctx).messages("m")+" ORDER BY m.date DESC, m.id DESC LIMIT ?",
 		append(args, clampLimit(limit))...)
 	if err != nil {
 		return nil, err

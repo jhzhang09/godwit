@@ -28,7 +28,7 @@ func (s *Service) GetMessageText(ctx context.Context, id int64) (MessageText, er
 	if err != nil {
 		return MessageText{}, err
 	}
-	rows, err := s.db.Query(ctx, "SELECT "+msgCols+", m.account_id, m.reply_to, m.body_text, m.body_truncated, m.body_html FROM messages m WHERE m.id = ?", id)
+	rows, err := s.db.Query(ctx, "SELECT "+msgCols+", m.account_id, m.reply_to, m.body_text, m.body_truncated, m.body_html FROM messages m WHERE m.id = ? AND "+s.accessScope(ctx).messages("m"), id)
 	if err != nil {
 		return MessageText{}, err
 	}

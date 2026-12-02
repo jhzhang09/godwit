@@ -1065,29 +1065,72 @@ func (s *Service) setStatus(ctx context.Context, accountID int64, status, detail
 // is on one folder at most, the one mailsync.RoleFolder resolves; inbox and
 // Gmail's Starred (flagged) are detected only.
 func (s *Service) ListFolders(ctx context.Context, accountID int64) ([]Folder, error) {
-	rows, err := s.db.Query(ctx, `SELECT f.id, f.account_id, f.name, CASE WHEN f.role IN ('inbox', 'flagged') THEN f.role ELSE '' END,
-		(SELECT count(*) FROM messages m JOIN message_locations l ON l.message_id = m.id AND l.folder_id = f.id AND l.shown
-			WHERE instr(m.flags, '\Seen') = 0 AND `+notPurgedCond+`), f.delim,
-		(SELECT count(*) FROM messages m JOIN message_locations l ON l.message_id = m.id AND l.folder_id = f.id AND l.shown WHERE `+notPurgedCond+`)
-		FROM folders f WHERE f.account_id = ? ORDER BY f.id`, accountID)
+	sc := s.accessScope(ctx)
+	// Roles resolve over every folder, as mailsync.RoleFolder does; the scope only hides rows (ADR 0045).
+	rows, err := s.db.Query(ctx, `SELECT id, account_id, name, COALESCE(role, ''), role_override, delim, `+sc.folders("f")+`
+		FROM folders f WHERE account_id = ? ORDER BY id`, accountID)
 	if err != nil {
 		return nil, err
 	}
+	if len(rows.Values) == 0 {
+		return []Folder{}, nil
+	}
+	type counts struct{ unread, total int }
+	byFolder := make(map[int64]counts, len(rows.Values))
+	crows, err := s.db.Query(ctx, `SELECT l.folder_id,
+		SUM(CASE WHEN instr(m.flags, '\Seen') = 0 THEN 1 ELSE 0 END),
+		COUNT(*)
+		FROM folders f
+		JOIN message_locations l ON l.folder_id = f.id AND l.shown = 1
+		JOIN messages m ON m.id = l.message_id
+		WHERE f.account_id = ? AND `+notPurgedCond+` AND `+sc.messages("m")+`
+		GROUP BY l.folder_id`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range crows.Values {
+		byFolder[store.Int(r[0])] = counts{unread: int(store.Int(r[1])), total: int(store.Int(r[2]))}
+	}
+	// Resolve each overridable role with the same precedence as mailsync.RoleFolder:
+	// role_override == role, else role_override == '' and role == role, else AltRole(role), lowest id first.
 	roles := map[int64]string{}
 	for _, role := range mailsync.Roles {
-		id, _, err := mailsync.RoleFolder(ctx, s.db, accountID, role)
-		if err != nil {
-			return nil, err
+		alt := mailsync.AltRole(role)
+		bestID, bestPri := int64(0), 0
+		for _, r := range rows.Values {
+			id, det, over := store.Int(r[0]), store.Str(r[3]), store.Str(r[4])
+			pri := 0
+			switch {
+			case over == role && det == role:
+				pri = 4
+			case over == role:
+				pri = 3
+			case over == "" && det == role:
+				pri = 2
+			case over == "" && det == alt:
+				pri = 1
+			}
+			if pri > bestPri {
+				bestID, bestPri = id, pri
+			}
 		}
-		if id != 0 {
-			roles[id] = role
+		if bestID != 0 {
+			roles[bestID] = role
 		}
 	}
 	out := make([]Folder, 0, len(rows.Values))
 	for _, r := range rows.Values {
+		if store.Int(r[6]) == 0 {
+			continue
+		}
 		id := store.Int(r[0])
+		det := store.Str(r[3])
+		if det != "inbox" && det != "flagged" {
+			det = ""
+		}
+		cnt := byFolder[id]
 		out = append(out, Folder{ID: id, AccountID: store.Int(r[1]), Name: store.Str(r[2]),
-			Role: cmp.Or(roles[id], store.Str(r[3])), Delim: store.Str(r[5]), Unread: int(store.Int(r[4])), Total: int(store.Int(r[6]))})
+			Role: cmp.Or(roles[id], det), Delim: store.Str(r[5]), Unread: cnt.unread, Total: cnt.total})
 	}
 	return out, nil
 }

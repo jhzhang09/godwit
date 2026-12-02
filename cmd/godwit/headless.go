@@ -257,8 +257,17 @@ func startHeadlessServer(ctx context.Context, dataDir string, stderr io.Writer, 
 		return nil, 1
 	}
 	opts.Keyring = kr
+	// The log on disk too, for a report after this process is gone; a report
+	// reads it, so its lines from before a restart go along.
+	logFile, logFileErr := core.OpenLogFile(dataDir)
+	if logFileErr == nil {
+		opts.RecentLog = func() string { return core.ReadLogTail(dataDir, core.RecentLogMax) }
+	}
 	svc, err := core.New(ctx, opts)
 	if err != nil {
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		fmt.Fprintln(stderr, "godwit:", err)
 		if errors.Is(err, fs.ErrPermission) {
 			return nil, exitOpenDenied
@@ -266,10 +275,20 @@ func startHeadlessServer(ctx context.Context, dataDir string, stderr io.Writer, 
 		return nil, 1
 	}
 	old := slog.Default() // the log package follows slog's default
-	slog.SetDefault(slog.New(newLogHandler(logOutput(stderr), svc.Redact)))
+	out := logOutput(stderr)
+	if logFileErr == nil {
+		out = io.MultiWriter(out, bestEffort{logFile})
+	}
+	slog.SetDefault(slog.New(newLogHandler(out, svc.Redact)))
+	if logFileErr != nil {
+		slog.Warn("opening the log file", "err", logFileErr)
+	}
 	closeSvc := func() {
 		svc.Close() // still logging through Redact
 		slog.SetDefault(old)
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 	}
 
 	// No interface is in front yet: a backend the interface started follows

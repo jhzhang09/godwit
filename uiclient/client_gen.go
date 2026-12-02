@@ -485,6 +485,10 @@ func (cl *Client) LoadOlder(ctx context.Context, folderID int64) (bool, error) {
 	return call[bool](cl, ctx, "LoadOlder", folderID)
 }
 
+func (cl *Client) MCPScope(ctx context.Context) (core.MCPScope, error) {
+	return call[core.MCPScope](cl, ctx, "MCPScope")
+}
+
 func (cl *Client) MarkAllAsRead(ctx context.Context, v core.View) (int, error) {
 	return call[int](cl, ctx, "MarkAllAsRead", v)
 }
@@ -859,6 +863,10 @@ func (cl *Client) SetFlags(ctx context.Context, ids []int64, add []string, remov
 
 func (cl *Client) SetLabel(ctx context.Context, messageIDs []int64, labelID int64, on bool) error {
 	return callErr(cl, ctx, "SetLabel", messageIDs, labelID, on)
+}
+
+func (cl *Client) SetMCPScope(ctx context.Context, sc core.MCPScope) error {
+	return callErr(cl, ctx, "SetMCPScope", sc)
 }
 
 func (cl *Client) SetMCPServerEnabled(ctx context.Context, id int64, enabled bool) error {

@@ -521,6 +521,30 @@ func TestMCPCreateDraftAccountConflict(t *testing.T) {
 	}
 }
 
+// With the default account outside the access scope (ADR 0045), no account
+// lists as the default and create_draft without account_id finds none; the
+// model is told a scope may hide mail, not what it is.
+func TestMCPScopeHidesDefaultAccount(t *testing.T) {
+	e := coretest.New(t, coretest.WithoutAutoSync())
+	ctx := t.Context()
+	alice := e.AddAccount(t, "alice@example.com") // the default
+	carol := e.AddAccount(t, "carol@example.com")
+	require.NoError(t, e.Svc.SetMCPScope(ctx, core.MCPScope{Scoped: true, Accounts: []core.MCPScopeAccount{{AccountID: carol.ID, Whole: true}}}))
+	cs, _ := bridge(t, e)
+	assert.Contains(t, cs.InitializeResult().Instructions, "mail outside that scope does not appear")
+
+	text := ok(t, cs, "list_accounts", nil)
+	assert.Contains(t, text, "carol@example.com")
+	assert.NotContains(t, text, "alice@example.com")
+	assert.NotContains(t, text, "default")
+	text, isErr := call(t, cs, "create_draft", map[string]any{"to": []string{"a@example.com"}, "subject": "s", "body": "x"})
+	assert.True(t, isErr, text)
+	assert.Contains(t, text, "no default account")
+	ds, err := e.Svc.ListDrafts(ctx, alice.ID)
+	require.NoError(t, err)
+	assert.Empty(t, ds)
+}
+
 // Only the fields given change; the recipients, body and quote stay.
 func TestMCPUpdateDraftPartial(t *testing.T) {
 	e := coretest.New(t, coretest.WithoutAutoSync())

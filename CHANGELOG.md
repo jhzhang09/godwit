@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.42.2](https://github.com/godwit-email/godwit/compare/v1.42.1...v1.42.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **report:** give bug reports the cause, a report button and a log on disk ([#952](https://github.com/godwit-email/godwit/issues/952)) ([b6efee5](https://github.com/godwit-email/godwit/commit/b6efee51c2105eeb18840192e6c32d55cb797ba3))
+* **windows:** draw the window's own color where Windows has no Mica ([#980](https://github.com/godwit-email/godwit/issues/980)) ([ed069d8](https://github.com/godwit-email/godwit/commit/ed069d8ad225b15976a8413e13e26bcec42d5e86)), closes [#979](https://github.com/godwit-email/godwit/issues/979)
+
+## [1.42.1](https://github.com/godwit-email/godwit/compare/v1.42.0...v1.42.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **kit:** stop the overlay enter table from keeping every App alive ([#945](https://github.com/godwit-email/godwit/issues/945)) ([b6d54f3](https://github.com/godwit-email/godwit/commit/b6d54f3bd5c137ba3243aa651454822b6e6e1343))
+* **reader:** lift unreadable text in mail with its own dark styles ([#944](https://github.com/godwit-email/godwit/issues/944)) ([5574d1e](https://github.com/godwit-email/godwit/commit/5574d1eed1d6b4cfbc68e941bf302322dada9354))
+* **reader:** open unnamed forwarded messages as .eml ([#943](https://github.com/godwit-email/godwit/issues/943)) ([69b2ce9](https://github.com/godwit-email/godwit/commit/69b2ce90bf88825692416cb125c4faf1871b7361)), closes [#942](https://github.com/godwit-email/godwit/issues/942)
+
+## [1.42.0](https://github.com/godwit-email/godwit/compare/v1.41.0...v1.42.0) (2026-11-30)
+
+
+### Features
+
+* **list:** keep the open mail in the unread list ([#924](https://github.com/godwit-email/godwit/issues/924)) ([d3874cb](https://github.com/godwit-email/godwit/commit/d3874cbadafe5abe7cc5d29d540d14ea1f5f0af7))
+* **mail:** drag emails to sidebar folders and stay at top on new mail ([#918](https://github.com/godwit-email/godwit/issues/918)) ([7f106d8](https://github.com/godwit-email/godwit/commit/7f106d860f3311b3a83fb0a480c298db752d7512))
+* **mcp:** limit the mcp role to chosen accounts, folders and labels ([#934](https://github.com/godwit-email/godwit/issues/934)) ([19e00ad](https://github.com/godwit-email/godwit/commit/19e00ad5460fbe5f0db1f51e1342781f0504d109))
+
+
+### Bug Fixes
+
+* **views:** offer every folder and Gmail label in folder conditions ([#923](https://github.com/godwit-email/godwit/issues/923)) ([ae7fc91](https://github.com/godwit-email/godwit/commit/ae7fc9196fa2620b09f5dde29581ef63d496ad76))
+
+
+### Performance Improvements
+
+* **mail:** optimistically hide deleted rows and speed up reload queries ([#927](https://github.com/godwit-email/godwit/issues/927)) ([3b65654](https://github.com/godwit-email/godwit/commit/3b65654cb78e828b704425ad5e5848d241aca1a3))
+
 ## [1.41.0](https://github.com/godwit-email/godwit/compare/v1.40.2...v1.41.0) (2026-11-29)
 
 

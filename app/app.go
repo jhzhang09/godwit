@@ -230,6 +230,9 @@ type App struct {
 	blocked       []string               // the blocked senders, as the last load read them or a block changed them
 	blockedVer    int                    // counts the blocks and unblocks made here: a load that began before one read the list without it
 	settings      core.Settings          // what the interface shows: the newest edit while one saves
+	mcpScope      core.MCPScope          // the mcp role's access scope (ADR 0045), as the last load read it or the newest edit set it
+	scopeVer      uint64                 // bumped per local scope change
+	scopeSavedVer uint64                 // the scopeVer whose save finished
 	taskModels    map[string]bool        // the reader's tasks ("summarize", "translate", "" quick replies) core has a model for, and "labels"
 	tasks         latest                 // refreshTasks' reads; only the newest answer counts
 
@@ -329,9 +332,10 @@ type App struct {
 	tempMu   sync.Mutex
 	tempDirs []string // made by tempDir; Close removes them
 
-	unread      map[int64]int // per account, summed over its folders
-	toasts      []ui.Toast    // shown on the next frame
-	closeToasts []string      // the IDs of toasts to close on the next frame
+	unread         map[int64]int           // per account, summed over its folders
+	accountFolders map[int64][]core.Folder // per account, as the last load read them: the scope page's folder trees
+	toasts         []ui.Toast              // shown on the next frame
+	closeToasts    []string                // the IDs of toasts to close on the next frame
 
 	undoToasts map[int64]bool // outbox items offered undo send: true while the toast shows
 	undoList   latest         // offerUndo's listing; only the newest counts
@@ -437,6 +441,7 @@ func (a *App) load() {
 	var accs []core.Account
 	var st core.Settings
 	var unread map[int64]int
+	var folders map[int64][]core.Folder
 	var labels []core.Label
 	var accLabels map[int64][]core.Label
 	var sigs []core.Signature
@@ -447,10 +452,16 @@ func (a *App) load() {
 	inbox := 0
 	fetch, ver, blockedVer := a.fetch, a.settingsVer, a.blockedVer
 	settled := ver == a.settingsSavedVer // no local change waits for its save
+	var scope core.MCPScope
+	scopeRead, scopeVer := false, a.scopeVer
+	scopeSettled := scopeVer == a.scopeSavedVer
 	a.loads.Run(a, func(ctx context.Context) error {
 		var err error
 		if st, accs, err = fetch(ctx); err != nil {
 			return err
+		}
+		if sc, err := a.svc.MCPScope(ctx); err == nil { // the settings pages' only: a failure keeps the last one
+			scope, scopeRead = sc, true
 		}
 		labels, _ = a.svc.ListLabels(ctx) // chips only: a failure keeps the last ones
 		accLabels, _ = a.svc.AllAccountLabels(ctx)
@@ -464,12 +475,13 @@ func (a *App) load() {
 			blocked, err = a.svc.BlockedSenders(ctx)
 		}
 		listsRead = err == nil
-		unread = map[int64]int{}
+		unread, folders = map[int64]int{}, map[int64][]core.Folder{}
 		for _, acc := range accs {
 			fs, err := a.svc.ListFolders(ctx, acc.ID)
 			if err != nil {
 				return err
 			}
+			folders[acc.ID] = fs
 			unread[acc.ID] = 0 // every account has a key, folders or not
 			for _, f := range fs {
 				if f.Role == "junk" || f.Role == "trash" { // as the sidebar's folder rows count
@@ -503,7 +515,7 @@ func (a *App) load() {
 				weakKeyChanged = append(weakKeyChanged, old.ID)
 			}
 		}
-		a.accounts, a.accountsGen, a.unread, a.loaded = accs, a.loads.Gen(), unread, true
+		a.accounts, a.accountsGen, a.unread, a.accountFolders, a.loaded = accs, a.loads.Gen(), unread, folders, true
 		if len(weakKeyChanged) > 0 && a.mail != nil && a.mail.reader != nil {
 			for _, accID := range weakKeyChanged {
 				a.mail.reader.invalidateSMIMEForAccount(accID)
@@ -558,6 +570,9 @@ func (a *App) load() {
 		}
 		if accLabels != nil {
 			a.accountLabels = accLabels
+		}
+		if scopeRead && scopeSettled && scopeVer == a.scopeVer && scopeVer == a.scopeSavedVer { // else it may predate a local change
+			a.mcpScope = scope
 		}
 		if settled && ver == a.settingsVer && ver == a.settingsSavedVer { // else st may predate a local change
 			old := a.settings

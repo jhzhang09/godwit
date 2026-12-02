@@ -1414,3 +1414,18 @@ func TestBackendReopenedStaysAccessory(t *testing.T) {
 		}
 	}
 }
+
+// The backend keeps its log on disk too, for a report made after it is gone
+// (the interface's 后台进程意外退出 dialog reads it).
+func TestHeadlessWritesLogFile(t *testing.T) {
+	t.Setenv("GODWIT_HEADLESS_DESKTOP", "0")
+	dir := shortDir(t)
+	startHeadless(t, dir)
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(core.ReadLogTail(dir, core.RecentLogMax), `msg="serving the Local API"`) {
+		if time.Now().After(deadline) {
+			t.Fatalf("log file: %q", core.ReadLogTail(dir, core.RecentLogMax))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
