@@ -6,11 +6,14 @@ CachedAttachments
 CachedImage
 CachedImageDims
 CancelTrayQuit
+Changes
 ConfirmSummaryService
 ContactAvatar
+ContactAvatars
 CountUnrepliedToSummarize
 DevPreviewSignInCode
 DownloadRecognitionModelStream
+DraftAttachmentFiles
 DraftImageFiles
 DraftSMIMEStatus
 ExportAccountsFile
@@ -25,6 +28,7 @@ InstallPluginFromRegistryStream
 ListContactCertificates
 ListOwnSMIMECertificates
 ModelServiceAvatar
+OpenThread
 PluginReadme
 PrepareModelStream
 PreviewAccountImportFile
