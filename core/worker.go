@@ -11,6 +11,7 @@ import (
 
 	"github.com/godwit-email/godwit/backend"
 	"github.com/godwit-email/godwit/backend/conn"
+	"github.com/godwit-email/godwit/core/auth"
 	"github.com/godwit-email/godwit/core/events"
 	"github.com/godwit-email/godwit/core/store"
 )
@@ -25,6 +26,8 @@ var (
 	// server that keeps reporting changes (or one the sync itself sets off) cannot
 	// spin the worker through back-to-back full syncs (#453).
 	chatterWithin = 10 * time.Second
+	// oauthRefusedRetry: how long a worker parked on a refused OAuth token waits before signing in again.
+	oauthRefusedRetry = 15 * time.Minute
 )
 
 // SetChatterWithinForTest replaces chatterWithin until t ends. Tests only.
@@ -261,19 +264,37 @@ func waitOrWake(ctx context.Context, d time.Duration, wake <-chan struct{}) bool
 // keychain has none (status reauth_required; SMTP refusing it only pauses the
 // outbox, and an unavailable keychain, status error, backs off instead), so it
 // makes no login attempts. Any LOGIN that succeeds, as SyncNow's, clears the
-// status and wakes it; so does any local change, which only re-reads the status. It reports
-// false when ctx ends.
+// status and wakes it; so does any local change, which only re-reads the status.
+// An IMAP server refusing an OAuth token the provider just issued (auth_rejected) is
+// often passing, as Outlook's "User is authenticated but not connected" (#981),
+// so that parking ends after oauthRefusedRetry and the worker tries again. It
+// reports false when ctx ends.
 func (s *Service) awaitCredentials(ctx context.Context, id int64, wake chan struct{}) bool {
+	var t *time.Timer // set once, so local changes do not push the retry back
+	defer func() {
+		if t != nil {
+			t.Stop()
+		}
+	}()
 	for {
-		r, err := s.db.Query(ctx, "SELECT status FROM accounts WHERE id = ?", id) // IMAP's; SMTP's never parks
+		r, err := s.db.Query(ctx, "SELECT status, status_detail = 'auth_rejected' AND recv_auth = ? AND recv_protocol = ? FROM accounts WHERE id = ?", AuthOAuth, auth.IMAP, id) // IMAP's; SMTP's never parks
 		if err != nil || len(r.Values) == 0 || store.Str(r.Values[0][0]) != "reauth_required" {
 			return ctx.Err() == nil // on a read error the round reports it
+		}
+		var retry <-chan time.Time // nil once the reason is another, as a revoked grant; Graph's is a missing consent
+		if store.Int(r.Values[0][1]) != 0 {
+			if t == nil {
+				t = time.NewTimer(oauthRefusedRetry)
+			}
+			retry = t.C
 		}
 		if onParked != nil {
 			onParked(id)
 		}
 		select {
 		case <-wake:
+		case <-retry:
+			return true
 		case <-ctx.Done():
 			return false
 		}

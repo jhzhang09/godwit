@@ -9,10 +9,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/godwit-email/godwit/core"
 	"github.com/godwit-email/godwit/core/mail"
 	"github.com/godwit-email/godwit/internal/i18n"
@@ -224,10 +225,9 @@ type PageDeps struct {
 	// OpenAttachment opens attachment id of draft draftID with its
 	// application (app.App.OpenDraftAttachment in production).
 	OpenAttachment func(ctx context.Context, draftID, id int64) error
-	// Toast, ToastBar and TitleBar hand window winID's toasts, where its send
-	// bar is, and its title bar's text to native, which draws them.
+	// Toast and TitleBar hand window winID's toasts and its title bar's text
+	// to native, which draws them.
 	Toast    func(winID int, kind, text string)
-	ToastBar func(winID int, bar, field ui.Rect)
 	TitleBar func(winID int, title, status string)
 }
 
@@ -302,7 +302,7 @@ func (p *ComposePage) Load(ctx context.Context) (ComposeState, error) {
 	if err != nil {
 		return ComposeState{}, err
 	}
-	out := ComposeState{SignatureHTML: sig, Signatures: sigs, Wit: wit, DraftID: d.ID, Accounts: accs, From: d.AccountID, To: nz(d.To), Cc: nz(d.Cc), Bcc: nz(d.Bcc),
+	out := ComposeState{SignatureHTML: sig, Signatures: sigs, Wit: wit, DraftID: d.ID, Accounts: accs, From: d.AccountID, Identity: d.IdentityID, Alias: aliasOf(accs, d), To: nz(d.To), Cc: nz(d.Cc), Bcc: nz(d.Bcc),
 		ReplyTo: d.ReplyTo, Subject: d.Subject, Body: bodyHTML, Quote: mail.HTMLToText(s.quote), QuoteHTML: quoteHTML,
 		Attachments: attachments(d), Revision: d.Revision,
 		UpdatedAt: d.UpdatedAt.UnixMilli(), Theme: ThemeOf(st), Locale: i18n.Language(), FromProgram: d.FromProgram,
@@ -335,16 +335,43 @@ func draftImageURLs(ctx context.Context, svc Service, draftID int64, cids []stri
 	return urls, nil
 }
 
-// senders are the accounts a draft can be sent from.
+// senders are the accounts a draft can be sent from, each with its
+// identities.
 func senders(ctx context.Context, svc Service) ([]Account, error) {
 	accs, err := svc.ListAccounts(ctx)
 	if err != nil {
 		return nil, err
 	}
+	ids, err := svc.ListIdentities(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	sl, err := svc.SimpleLogin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var aliases []core.SimpleLoginAlias
+	if sl.Enabled {
+		if aliases, err = svc.ListSimpleLoginAliases(ctx, 0); err != nil {
+			return nil, err
+		}
+	}
 	var out []Account
 	for _, a := range accs {
 		if a.Kind != core.KindLocalArchive && !a.ReceiveOnly { // no sender
-			out = append(out, Account{ID: a.ID, Email: a.Email})
+			acc := Account{ID: a.ID, Email: a.Email, Identities: []Identity{}, Aliases: []Alias{}}
+			for _, i := range ids {
+				if i.AccountID == a.ID {
+					acc.Identities = append(acc.Identities, Identity{ID: i.ID, Name: i.Name, Email: i.Email})
+				}
+			}
+			for _, al := range aliases {
+				if slices.Contains(al.AccountIDs, a.ID) {
+					acc.Aliases = append(acc.Aliases, aliasOfCore(al))
+				}
+			}
+			acc.SimpleLogin = sl.Enabled && slices.ContainsFunc(sl.Mailboxes, func(m core.SimpleLoginMailbox) bool { return m.AccountID == a.ID })
+			out = append(out, acc)
 		}
 	}
 	return out, nil
@@ -361,6 +388,31 @@ func signatureChoices(ctx context.Context, svc Service) ([]SignatureChoice, erro
 		out = append(out, SignatureChoice{ID: s.ID, Name: s.Name})
 	}
 	return out, nil
+}
+
+// aliasOfCore is a as the page lists it.
+func aliasOfCore(a core.SimpleLoginAlias) Alias {
+	out := Alias{ID: a.ID, Name: a.Name, Email: a.Email, Note: a.Note}
+	if !a.LastSentAt.IsZero() {
+		out.LastSent = a.LastSentAt.UnixMilli()
+	}
+	return out
+}
+
+// aliasOf is the id of the SimpleLogin alias d is sent from among accs'
+// aliases, 0 for none.
+func aliasOf(accs []Account, d core.Draft) int64 {
+	if d.SimpleLoginAlias == "" {
+		return 0
+	}
+	for _, a := range accs {
+		for _, al := range a.Aliases {
+			if strings.EqualFold(al.Email, d.SimpleLoginAlias) {
+				return al.ID
+			}
+		}
+	}
+	return 0
 }
 
 // Latest is the draft as stored now, as Load, for resolving a conflict: its
@@ -407,9 +459,9 @@ func (p *ComposePage) Save(ctx context.Context, e ComposeEdit) (SaveResult, erro
 	return SaveResult{Revision: d.Revision}, nil
 }
 
-// SetAccount moves the calling window's draft to account id, whose
-// signature replaces the old one; revision must be the stored one, else
-// Conflict.
+// SetAccount moves the calling window's draft to account id, sent as its
+// default identity, whose signature replaces the old one; revision must be
+// the stored one, else Conflict.
 func (p *ComposePage) SetAccount(ctx context.Context, id, revision int64) (Change, error) {
 	_, svc, s, err := p.open(ctx)
 	if err != nil {
@@ -425,6 +477,76 @@ func (p *ComposePage) SetAccount(ctx context.Context, id, revision int64) (Chang
 	}
 	s.adopt(d)
 	return changeOf(ctx, svc, d)
+}
+
+// SetAlias sends the calling window's draft from SimpleLogin alias alias
+// (0: from its account again), as the From menu picks it (ADR 0053); the
+// draft's account must be one of the alias's mailboxes. revision must be
+// the stored one, else Conflict.
+func (p *ComposePage) SetAlias(ctx context.Context, alias, revision int64) (FromChange, error) {
+	_, svc, s, err := p.open(ctx)
+	if err != nil {
+		return FromChange{}, err
+	}
+	defer s.mu.Unlock()
+	d, err := svc.SetDraftSimpleLoginAlias(ctx, s.draftID, alias, revision)
+	if errors.Is(err, core.ErrStaleDraft) {
+		return FromChange{Change: conflict}, nil
+	}
+	if err != nil {
+		return FromChange{}, err
+	}
+	s.adopt(d)
+	ch, err := changeOf(ctx, svc, d)
+	return FromChange{Change: ch, ReplyTo: d.ReplyTo, Cc: d.Cc}, err
+}
+
+// AliasOptions is what a new SimpleLogin alias can be: the suffixes a
+// custom one ends with. It asks SimpleLogin.
+func (p *ComposePage) AliasOptions(ctx context.Context) (AliasOptions, error) {
+	_, svc, s, err := p.open(ctx)
+	if err != nil {
+		return AliasOptions{}, err
+	}
+	s.mu.Unlock()
+	o, err := svc.SimpleLoginAliasOptions(ctx, "")
+	if err != nil {
+		return AliasOptions{}, err
+	}
+	out := AliasOptions{CanCreate: o.CanCreate, Suffixes: []AliasSuffix{}}
+	for _, x := range o.Suffixes {
+		out.Suffixes = append(out.Suffixes, AliasSuffix{Suffix: x.Suffix, SignedSuffix: x.SignedSuffix})
+	}
+	return out, nil
+}
+
+// NewAlias creates a SimpleLogin alias forwarding to account's address
+// (random, or Prefix with one of AliasOptions' suffixes), for the From menu
+// to send from. The draft is not changed: SetAlias picks it.
+func (p *ComposePage) NewAlias(ctx context.Context, account int64, random bool, prefix, signedSuffix, note string) (Alias, error) {
+	_, svc, s, err := p.open(ctx)
+	if err != nil {
+		return Alias{}, err
+	}
+	s.mu.Unlock()
+	st, err := svc.SimpleLogin(ctx)
+	if err != nil {
+		return Alias{}, err
+	}
+	in := core.SimpleLoginAliasInput{Random: random, Prefix: prefix, SignedSuffix: signedSuffix, Note: note}
+	for _, m := range st.Mailboxes {
+		if m.AccountID == account {
+			in.MailboxIDs = []int64{m.ID}
+		}
+	}
+	if len(in.MailboxIDs) == 0 {
+		return Alias{}, core.ErrSimpleLoginMailbox
+	}
+	a, err := svc.CreateSimpleLoginAlias(ctx, in)
+	if err != nil {
+		return Alias{}, err
+	}
+	return aliasOfCore(a), nil
 }
 
 // SetSignature puts signature id (0 for none) in the calling window's draft
@@ -444,6 +566,29 @@ func (p *ComposePage) SetSignature(ctx context.Context, id, revision int64) (Cha
 	}
 	s.adopt(d)
 	return changeOf(ctx, svc, d)
+}
+
+// SetFrom sends the calling window's draft from account as its identity
+// (0: the account's own address), as the From menu picks it: the
+// identity's signature (else the account's) replaces the old one, and its
+// Reply-To may replace the draft's (Change.ReplyTo). revision must be the
+// stored one, else Conflict.
+func (p *ComposePage) SetFrom(ctx context.Context, account, identity, revision int64) (FromChange, error) {
+	_, svc, s, err := p.open(ctx)
+	if err != nil {
+		return FromChange{}, err
+	}
+	defer s.mu.Unlock()
+	d, err := svc.SetDraftFrom(ctx, s.draftID, account, identity, revision)
+	if errors.Is(err, core.ErrStaleDraft) {
+		return FromChange{Change: conflict}, nil
+	}
+	if err != nil {
+		return FromChange{}, err
+	}
+	s.adopt(d)
+	ch, err := changeOf(ctx, svc, d)
+	return FromChange{Change: ch, ReplyTo: d.ReplyTo, Cc: d.Cc}, err
 }
 
 // AddAttachments asks for files in a dialog on the calling window and adds

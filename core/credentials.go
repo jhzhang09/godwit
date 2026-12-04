@@ -402,7 +402,7 @@ func (s *Service) saveRotated(ctx context.Context, id int64, g auth.Grant) error
 }
 
 // graphToken returns a Microsoft Graph access token that sends as the account
-// (its provider's GraphSend), refreshed on every call: a send round asks once.
+// (its provider's GraphSend, and GraphRead for a Graph receiving account), refreshed on every call: a send round asks once.
 // Without that consent it is backend.ErrAuthFailed and pauses the outbox
 // (smtp_reauth) like a refused SMTP login; the account's status is left alone,
 // IMAP still works.
@@ -423,7 +423,11 @@ func (s *Service) graphToken(ctx context.Context, acc Account) (string, uint64, 
 		return "", 0, err
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
-	g, err := graphGrant(rctx, cfg, rt)
+	grant := graphGrant
+	if acc.Receiving.Protocol == auth.Graph { // consented at sign-in; graph.NewReadWrite makes drafts with it
+		grant = graphAccountGrant
+	}
+	g, err := grant(rctx, cfg, rt)
 	cancel()
 	if errors.Is(err, backend.ErrAuthFailed) {
 		return "", 0, errors.Join(err, s.ifCurrent(acc.ID, ver, func() error {

@@ -131,6 +131,11 @@ func (p *pusher) pushOp(ctx context.Context, o op) (problem string, err error) {
 	if wait, err := waiting(ctx, db, o); wait || err != nil {
 		return "", err
 	}
+	if p.stable {
+		if wait, err := unadopted(ctx, db, o.msg, o.src); wait || err != nil {
+			return "", err
+		}
+	}
 	if o.kind == "move" && p.stable {
 		return p.pushStableMove(ctx, o)
 	}

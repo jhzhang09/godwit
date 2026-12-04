@@ -29,6 +29,10 @@ func (cl *Client) AddAttachmentAt(ctx context.Context, draftID int64, revision i
 	return call2[core.DraftAttachment, int64](cl, ctx, "AddAttachmentAt", draftID, revision, srcPath, inline)
 }
 
+func (cl *Client) AddIdentity(ctx context.Context, accountID int64, in core.IdentityInput) (core.Identity, error) {
+	return call[core.Identity](cl, ctx, "AddIdentity", accountID, in)
+}
+
 func (cl *Client) AddLocalArchive(ctx context.Context, name string) (core.Account, error) {
 	return call[core.Account](cl, ctx, "AddLocalArchive", name)
 }
@@ -215,6 +219,10 @@ func (cl *Client) CreateLocalFolder(ctx context.Context, accountID int64, name s
 
 func (cl *Client) CreateSignature(ctx context.Context, name string) (core.Signature, error) {
 	return call[core.Signature](cl, ctx, "CreateSignature", name)
+}
+
+func (cl *Client) CreateSimpleLoginAlias(ctx context.Context, in core.SimpleLoginAliasInput) (core.SimpleLoginAlias, error) {
+	return call[core.SimpleLoginAlias](cl, ctx, "CreateSimpleLoginAlias", in)
 }
 
 func (cl *Client) Delete(ctx context.Context, ids []int64) error {
@@ -429,6 +437,10 @@ func (cl *Client) ListFolders(ctx context.Context, accountID int64) ([]core.Fold
 	return call[[]core.Folder](cl, ctx, "ListFolders", accountID)
 }
 
+func (cl *Client) ListIdentities(ctx context.Context, accountID int64) ([]core.Identity, error) {
+	return call[[]core.Identity](cl, ctx, "ListIdentities", accountID)
+}
+
 func (cl *Client) ListLabels(ctx context.Context) ([]core.Label, error) {
 	return call[[]core.Label](cl, ctx, "ListLabels")
 }
@@ -473,6 +485,10 @@ func (cl *Client) ListSignatures(ctx context.Context) ([]core.Signature, error) 
 	return call[[]core.Signature](cl, ctx, "ListSignatures")
 }
 
+func (cl *Client) ListSimpleLoginAliases(ctx context.Context, accountID int64) ([]core.SimpleLoginAlias, error) {
+	return call[[]core.SimpleLoginAlias](cl, ctx, "ListSimpleLoginAliases", accountID)
+}
+
 func (cl *Client) ListSkills(ctx context.Context) ([]core.SkillInfo, error) {
 	return call[[]core.SkillInfo](cl, ctx, "ListSkills")
 }
@@ -491,6 +507,10 @@ func (cl *Client) LoadOlder(ctx context.Context, folderID int64) (bool, error) {
 
 func (cl *Client) MCPScope(ctx context.Context) (core.MCPScope, error) {
 	return call[core.MCPScope](cl, ctx, "MCPScope")
+}
+
+func (cl *Client) MailboxUnread(ctx context.Context) (map[int64]int, error) {
+	return call[map[int64]int](cl, ctx, "MailboxUnread")
 }
 
 func (cl *Client) MarkAllAsRead(ctx context.Context, v core.View) (int, error) {
@@ -665,6 +685,10 @@ func (cl *Client) RefreshPluginRegistry(ctx context.Context) error {
 	return callErr(cl, ctx, "RefreshPluginRegistry")
 }
 
+func (cl *Client) RefreshSimpleLogin(ctx context.Context) (core.SimpleLoginState, error) {
+	return call[core.SimpleLoginState](cl, ctx, "RefreshSimpleLogin")
+}
+
 func (cl *Client) RemoveAccount(ctx context.Context, id int64) error {
 	return callErr(cl, ctx, "RemoveAccount", id)
 }
@@ -683,6 +707,10 @@ func (cl *Client) RemoveAttachmentAt(ctx context.Context, draftID int64, attachm
 
 func (cl *Client) RemoveContactCertificate(ctx context.Context, address string, sha256 string) error {
 	return callErr(cl, ctx, "RemoveContactCertificate", address, sha256)
+}
+
+func (cl *Client) RemoveIdentity(ctx context.Context, id int64) error {
+	return callErr(cl, ctx, "RemoveIdentity", id)
 }
 
 func (cl *Client) RemoveMCPServer(ctx context.Context, id int64) error {
@@ -853,6 +881,10 @@ func (cl *Client) SetDraftAccount(ctx context.Context, id int64, accountID int64
 	return call[core.Draft](cl, ctx, "SetDraftAccount", id, accountID, revision)
 }
 
+func (cl *Client) SetDraftFrom(ctx context.Context, id int64, accountID int64, identityID int64, revision int64) (core.Draft, error) {
+	return call[core.Draft](cl, ctx, "SetDraftFrom", id, accountID, identityID, revision)
+}
+
 func (cl *Client) SetDraftModel(ctx context.Context, draftID int64, model string) error {
 	return callErr(cl, ctx, "SetDraftModel", draftID, model)
 }
@@ -863,6 +895,10 @@ func (cl *Client) SetDraftSMIME(ctx context.Context, draftID int64, sign *bool, 
 
 func (cl *Client) SetDraftSignature(ctx context.Context, id int64, signatureID int64, revision int64) (core.Draft, error) {
 	return call[core.Draft](cl, ctx, "SetDraftSignature", id, signatureID, revision)
+}
+
+func (cl *Client) SetDraftSimpleLoginAlias(ctx context.Context, draftID int64, aliasID int64, revision int64) (core.Draft, error) {
+	return call[core.Draft](cl, ctx, "SetDraftSimpleLoginAlias", draftID, aliasID, revision)
 }
 
 func (cl *Client) SetFlags(ctx context.Context, ids []int64, add []string, remove []string) error {
@@ -913,6 +949,14 @@ func (cl *Client) SetSettings(ctx context.Context, st core.Settings) (core.Setti
 	return call[core.Settings](cl, ctx, "SetSettings", st)
 }
 
+func (cl *Client) SetSimpleLogin(ctx context.Context, in core.SimpleLoginSetup) (core.SimpleLoginState, error) {
+	return call[core.SimpleLoginState](cl, ctx, "SetSimpleLogin", in)
+}
+
+func (cl *Client) SetSimpleLoginMailbox(ctx context.Context, mode string) (core.SimpleLoginState, error) {
+	return call[core.SimpleLoginState](cl, ctx, "SetSimpleLoginMailbox", mode)
+}
+
 func (cl *Client) SetSkillEnabled(ctx context.Context, name string, enabled bool) error {
 	return callErr(cl, ctx, "SetSkillEnabled", name, enabled)
 }
@@ -939,6 +983,18 @@ func (cl *Client) SignatureEditor(ctx context.Context, id int64) (string, error)
 
 func (cl *Client) SignatureShown(ctx context.Context, block string) (string, error) {
 	return call[string](cl, ctx, "SignatureShown", block)
+}
+
+func (cl *Client) SimpleLogin(ctx context.Context) (core.SimpleLoginState, error) {
+	return call[core.SimpleLoginState](cl, ctx, "SimpleLogin")
+}
+
+func (cl *Client) SimpleLoginAliasOptions(ctx context.Context, hostname string) (core.SimpleLoginAliasOptions, error) {
+	return call[core.SimpleLoginAliasOptions](cl, ctx, "SimpleLoginAliasOptions", hostname)
+}
+
+func (cl *Client) SimpleLoginMailboxes(ctx context.Context) ([]core.SimpleLoginBox, error) {
+	return call[[]core.SimpleLoginBox](cl, ctx, "SimpleLoginMailboxes")
 }
 
 func (cl *Client) StarredCounts(ctx context.Context) (map[int64]int, int, error) {
@@ -971,6 +1027,10 @@ func (cl *Client) SummarizeUnreplied(ctx context.Context) (int, error) {
 
 func (cl *Client) SummaryArrivalState(ctx context.Context) (core.SummaryArrival, error) {
 	return call[core.SummaryArrival](cl, ctx, "SummaryArrivalState")
+}
+
+func (cl *Client) SwitchToGraph(ctx context.Context, id int64) (core.Account, error) {
+	return call[core.Account](cl, ctx, "SwitchToGraph", id)
 }
 
 func (cl *Client) SyncAddressBook(ctx context.Context, id int64) error {
@@ -1007,6 +1067,10 @@ func (cl *Client) ThreadDeadline(ctx context.Context, threadID int64) (core.Read
 
 func (cl *Client) ThreadLabels(ctx context.Context, threadIDs []int64) (map[int64][]core.AppliedLabel, error) {
 	return call[map[int64][]core.AppliedLabel](cl, ctx, "ThreadLabels", threadIDs)
+}
+
+func (cl *Client) ToggleSimpleLoginAlias(ctx context.Context, aliasID int64, enabled bool) (core.SimpleLoginAlias, error) {
+	return call[core.SimpleLoginAlias](cl, ctx, "ToggleSimpleLoginAlias", aliasID, enabled)
 }
 
 func (cl *Client) TrayShown(ctx context.Context) (bool, error) {
@@ -1075,6 +1139,10 @@ func (cl *Client) UpdateAccount(ctx context.Context, id int64, p core.AccountPat
 
 func (cl *Client) UpdateAddressBookAuth(ctx context.Context, id int64, password string, oauthFlowID string, client core.OAuthClient) (core.AddressBook, error) {
 	return call[core.AddressBook](cl, ctx, "UpdateAddressBookAuth", id, password, oauthFlowID, client)
+}
+
+func (cl *Client) UpdateIdentity(ctx context.Context, id int64, p core.IdentityPatch) (core.Identity, error) {
+	return call[core.Identity](cl, ctx, "UpdateIdentity", id, p)
 }
 
 func (cl *Client) UpdateLabel(ctx context.Context, id int64, in core.LabelInput) (core.Label, error) {

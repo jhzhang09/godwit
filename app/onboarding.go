@@ -86,7 +86,7 @@ type onboarding struct {
 	imapHost, imapPort   string
 	smtpHost, smtpPort   string
 	imapSec, smtpSec     core.Security
-	proto                string              // the server form's receiving protocol: IMAP (""), auth.JMAP, auth.POP3 or auth.EWS (their Settings.Experimental*)
+	proto                string              // the server form's receiving protocol: IMAP (""), auth.JMAP, auth.POP3 or auth.EWS (their Settings.Experimental*); auth.Graph for Outlook, its default
 	jmapURL              string              // JMAP's session URL, in place of the IMAP server
 	ewsURL               string              // the EWS URL, in place of the IMAP and SMTP servers; "" finds it by Autodiscover
 	ewsAdvanced          bool                // the EWS URL field is shown: opened, or Autodiscover found nothing
@@ -335,6 +335,9 @@ func (o *onboarding) choose(p auth.Provider) {
 		if o.proto == auth.Graph {
 			o.proto = ""
 		}
+		if canGraph(p) { // Outlook's IMAP refuses sessions now and then (#981); IMAP stays a tab away
+			o.proto = auth.Graph
+		}
 	}
 	o.prov, o.tab = p, 0
 	o.setServers(p)
@@ -343,7 +346,7 @@ func (o *onboarding) choose(p auth.Provider) {
 	o.askEmail = !validEmail(o.email)
 	o.focusEmail = false
 	if loginOf(p) == "oauth" {
-		if o.canGraph(p) {
+		if canGraph(p) {
 			o.oauthErr = nil
 			o.goTo(stepOAuth)
 			return
@@ -396,10 +399,8 @@ func (o *onboarding) pop3() bool { return o.proto == auth.POP3 && !o.oauth() }
 // ews: the account is added over EWS, its servers form says.
 func (o *onboarding) ews() bool { return o.proto == auth.EWS && !o.oauth() }
 
-// canGraph: ExperimentalGraph is on and p offers Microsoft Graph (Outlook).
-func (o *onboarding) canGraph(p auth.Provider) bool {
-	return o.a.settings.ExperimentalGraph && p.Entry(auth.Graph).Protocol == auth.Graph
-}
+// canGraph: p offers Microsoft Graph (Outlook).
+func canGraph(p auth.Provider) bool { return p.Entry(auth.Graph).Protocol == auth.Graph }
 
 // graph: the account is added over Microsoft Graph.
 func (o *onboarding) graph() bool {
@@ -1339,11 +1340,11 @@ func (o *onboarding) oauthView(c *ui.Context) {
 		sub = i18n.T("onboarding.oauth.sub")
 	}
 	o.providerHeader(c, sub)
-	if o.canGraph(o.prov) || o.graph() {
-		protos := []string{"", auth.Graph}
+	if canGraph(o.prov) {
+		protos := []string{auth.Graph, ""}
 		ui.Field(c, i18n.T("onboarding.protocol"), func() {
 			sel := max(slices.Index(protos, o.proto), 0)
-			kit.Tabs(c, &sel, kit.TabsOpts{Fill: true}, kit.TabLabels("IMAP", i18n.T("onboarding.protocol.graph")))
+			kit.Tabs(c, &sel, kit.TabsOpts{Fill: true}, kit.TabLabels(i18n.T("onboarding.protocol.graph"), "IMAP"))
 			if protos[sel] != o.proto {
 				o.proto = protos[sel]
 			}

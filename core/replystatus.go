@@ -117,8 +117,9 @@ const sentMailRead = 5000
 
 // mailPeople is who the user is and who they write to, as their mail shows.
 type mailPeople struct {
-	own   map[string]bool // by ownKey: the accounts' addresses, and the aliases their sent mail came from
-	known map[string]bool // by gomail.AddrKey: who their sent mail went to
+	own    map[string]bool // by ownKey: the accounts' addresses, and the aliases their sent mail came from
+	known  map[string]bool // by gomail.AddrKey: who their sent mail went to
+	groups map[string]bool // by listKey: the mailing lists at their 发件身份' addresses (a Google Group's List-ID)
 }
 
 // ownKey is an address as its mailbox knows it: without a +tag, and without
@@ -144,7 +145,9 @@ func (s *Service) mailPeople(ctx context.Context, roles map[int64]string) (mailP
 	if err != nil {
 		return mailPeople{}, err
 	}
-	return sent.with(own), nil
+	p := sent.with(own)
+	p.groups, err = s.ownGroups(ctx)
+	return p, err
 }
 
 // sentPeople is what the newest Sent mail says of mailPeople: the addresses
@@ -168,9 +171,9 @@ func (p sentPeople) with(own map[string]bool) mailPeople {
 	return out
 }
 
-// ownAddresses is the accounts' addresses, by ownKey.
+// ownAddresses is the accounts' and their 发件身份' addresses, by ownKey.
 func (s *Service) ownAddresses(ctx context.Context) (map[string]bool, error) {
-	acc, err := s.db.Query(ctx, "SELECT email FROM accounts")
+	acc, err := s.db.Query(ctx, ownEmails)
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +183,28 @@ func (s *Service) ownAddresses(ctx context.Context) (map[string]bool, error) {
 	}
 	return own, nil
 }
+
+// ownGroups is the mailing lists at the 发件身份' addresses, by listKey (a
+// Google Group's List-ID, ADR 0052). Read on each call: it only decides at
+// eval time, so a change needs no new facts.
+func (s *Service) ownGroups(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.Query(ctx, "SELECT email FROM identities")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, r := range rows.Values {
+		if l := listKey(store.Str(r[0])); l != "" {
+			out[l] = true
+		}
+	}
+	return out, nil
+}
+
+// listIDIfReplyTo is the List-ID of messages m where it has a Reply-To, else
+// none: all fromSelf needs, and list_id, after the bodies in a messages row, is
+// read only for the mail that has one.
+const listIDIfReplyTo = "CASE WHEN COALESCE(m.reply_to, '') != '' THEN COALESCE(m.list_id, '') ELSE '' END"
 
 // sentMailPeople reads the newest sentMailRead messages of the Sent folders
 // of roles.
@@ -195,7 +220,7 @@ func (s *Service) sentMailPeople(ctx context.Context, roles map[int64]string) (s
 		return p, nil
 	}
 	// To the mcp role, only the sent mail in its scope says who the user wrote to.
-	rows, err := s.db.Query(ctx, `SELECT m.from_addr, m.to_addrs, m.cc_addrs
+	rows, err := s.db.Query(ctx, `SELECT m.from_addr, m.to_addrs, m.cc_addrs, m.reply_to, `+listIDIfReplyTo+`
 		FROM message_locations l JOIN messages m ON m.id = l.message_id
 		WHERE l.folder_id IN (SELECT value FROM json_each(?)) AND l.shown = 1 AND `+s.accessScope(ctx).messages("m")+`
 		ORDER BY l.date DESC LIMIT ?`, intList(sent), sentMailRead)
@@ -203,6 +228,12 @@ func (s *Service) sentMailPeople(ctx context.Context, roles map[int64]string) (s
 		return p, err
 	}
 	for _, r := range rows.Values {
+		// A list's mail Gmail filed in Sent (fromSelf's rewritten: a List-ID,
+		// and a Reply-To that is not the From, which Sent mail is the user's):
+		// not the user's writing.
+		if replyTo := store.Str(r[3]); gomail.ListRewrote(replyTo, store.Str(r[4])) && strings.TrimSpace(replyTo) != "" && ownKey(replyTo) != ownKey(store.Str(r[0])) {
+			continue
+		}
 		p.own[ownKey(store.Str(r[0]))] = true
 		for _, a := range append(jsonList(store.Str(r[1])), jsonList(store.Str(r[2]))...) {
 			p.known[gomail.AddrKey(a)] = true
@@ -211,8 +242,33 @@ func (s *Service) sentMailPeople(ctx context.Context, roles map[int64]string) (s
 	return p, nil
 }
 
-// mine is whether m is the user's.
-func (p mailPeople) mine(m *logicalMail) bool { return m.in("sent") || p.own[ownKey(m.from)] }
+// fromSelf is core's fromSelf on the user's addresses: own is mail from one
+// of them; rewritten is such mail that a list sent through the user's
+// address (a List-ID, and a Reply-To someone else's).
+func (p mailPeople) fromSelf(from, replyTo, listID string) (own, rewritten bool) {
+	if !p.own[ownKey(from)] {
+		return false, false
+	}
+	if !gomail.ListRewrote(replyTo, listID) || strings.TrimSpace(replyTo) == "" || p.own[ownKey(replyTo)] {
+		return true, false
+	}
+	return false, true
+}
+
+// mine is whether m is the user's: from them (fromSelf), or in Sent unless
+// a list sent it through their address (Gmail files that in Sent too).
+func (p mailPeople) mine(m *logicalMail) bool {
+	own, rewritten := p.fromSelf(m.from, m.replyTo, m.listID)
+	return own || m.in("sent") && !rewritten
+}
+
+// ownList is whether a List-ID is the mailing list at one of the user's
+// 发件身份 addresses (a Google Group they answer as): its mail is written
+// to them, not to a list they read.
+func (p mailPeople) ownList(listID string) bool {
+	id := listIDOf(listID)
+	return id != "" && p.groups[id]
+}
 
 // replyStatuses computes the 回复状态 of every conversation that has any: they
 // are read, never stored, so that the passage of time needs no job. Only those
@@ -280,7 +336,7 @@ func (s *Service) logicalMailsLast(ctx context.Context, roles map[int64]string, 
 		m := threads[tid][key]
 		if m == nil {
 			m = &logicalMail{mid: mid, id: id, date: store.Int(r[3]), from: store.Str(r[4]), to: jsonList(store.Str(r[5])), cc: jsonList(store.Str(r[6])),
-				replyTo: store.Str(r[7])}
+				replyTo: store.Str(r[7]), listID: store.Str(r[11])}
 			threads[tid][key] = m
 		}
 		for _, folder := range scanFolderIDs(r[9]) {
@@ -300,7 +356,7 @@ func (s *Service) logicalMailsLast(ctx context.Context, roles map[int64]string, 
 // order, a read of the whole table that the page cache does not hold.
 func logicalMailsSQL(cond string) string {
 	return `SELECT m.thread_id, m.id, COALESCE(m.message_id, ''), COALESCE(m.date, 0), m.from_addr, m.to_addrs, m.cc_addrs, m.reply_to,
-		m.flags, ` + shownFolders + `, COALESCE(t.last_date, 0) FROM threads t CROSS JOIN messages m ON m.thread_id = t.id
+		m.flags, ` + shownFolders + `, COALESCE(t.last_date, 0), ` + listIDIfReplyTo + ` FROM threads t CROSS JOIN messages m ON m.thread_id = t.id
 		WHERE ` + cond + ` AND ` + notPurgedCond + ` ORDER BY m.id`
 }
 
@@ -452,11 +508,12 @@ func impersonalSender(addr string) bool {
 }
 
 // directMail is whether m was written to the user: to one of their addresses
-// (or Bcc, with both To and Cc empty), not to a list and not automated. With
+// (or Bcc, with both To and Cc empty), not to a list (a group at one of
+// their 发件身份 addresses is theirs, ADR 0052) and not automated. With
 // engaged false, the user has had nothing to do with its sender yet, so a
 // role's or a mailing service's address doesn't count either.
 func directMail(m *logicalMail, p mailPeople, engaged bool) bool {
-	return directByAddrs(m, p, engaged) && !bulkHeaders(m)
+	return directByAddrs(m, p, engaged) && !(bulkHeaders(m) && !(p.ownList(m.listID) && !machineHeaders(m)))
 }
 
 // directByAddrs is directMail without the list and automation headers: false
@@ -467,6 +524,9 @@ func directByAddrs(m *logicalMail, p mailPeople, engaged bool) bool {
 		return false
 	}
 	senders := []string{m.from, m.replyTo}
+	if _, rewritten := p.fromSelf(m.from, m.replyTo, m.listID); rewritten {
+		senders = []string{m.replyTo} // From is the user's address the list wrote in
+	}
 	if slices.ContainsFunc(senders, automatedSender) {
 		return false
 	}
@@ -476,15 +536,21 @@ func directByAddrs(m *logicalMail, p mailPeople, engaged bool) bool {
 // bulkHeaders is whether m's headers (listHeadersRead) say a list or a machine
 // sent it.
 func bulkHeaders(m *logicalMail) bool {
-	if m.listID != "" || m.listUnsub != "" {
+	if m.listID != "" || m.listUnsub != "" || machineHeaders(m) {
 		return true
 	}
+	p := strings.ToLower(strings.TrimSpace(m.precedence))
+	return p == "bulk" || p == "list"
+}
+
+// machineHeaders is the part of bulkHeaders that the user's own group
+// (mailPeople.ownList) does not lift: Auto-Submitted, or Precedence junk.
+func machineHeaders(m *logicalMail) bool {
 	auto, _, _ := strings.Cut(m.auto, ";")
 	if auto = strings.ToLower(strings.TrimSpace(auto)); auto != "" && auto != "no" {
 		return true
 	}
-	p := strings.ToLower(strings.TrimSpace(m.precedence))
-	return p == "bulk" || p == "list" || p == "junk"
+	return strings.ToLower(strings.TrimSpace(m.precedence)) == "junk"
 }
 
 // archiveMark is what a conversation's newest message was when it was archived.

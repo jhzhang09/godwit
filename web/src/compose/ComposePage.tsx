@@ -1,6 +1,6 @@
 import { RiArrowRightSLine, RiAttachment2, RiImageLine, RiRefreshLine } from "@remixicon/react";
 import { cn } from "cn";
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useDefaultLayout } from "react-resizable-panels";
 import { Alert } from "@/components/alert";
@@ -28,14 +28,22 @@ import { type T, timeZone, useT } from "@/shared/i18n";
 import { material } from "@/shared/material";
 import { applyTheme, type Theme } from "@/shared/theme";
 import { witError } from "@/wit/errors";
+import type { Kept } from "@/wit/Panel";
 import { formRound } from "@/wit/questions";
 import { useResume } from "@/wit/resume";
 import { approvalsOf, WitTransport } from "@/wit/transport";
+import { AliasDialog, AliasPicker, type NewAlias } from "./AliasDialog";
 import { Attachments } from "./Attachments";
 import { ProgramBanner, WitBanner } from "./Banner";
 import { type CmdKSelection, Editor, type EditorHandle } from "./editor/Editor";
 import { IdleToolbar } from "./editor/Toolbar";
-import { Fields, type FieldsEdit, type FieldsHandle } from "./fields/Fields";
+import {
+  aliasAccount,
+  allAliases,
+  Fields,
+  type FieldsEdit,
+  type FieldsHandle,
+} from "./fields/Fields";
 import { useFileDrop } from "./fileDrop";
 import { Notices } from "./Notices";
 import { CmdK } from "./review/CmdK";
@@ -68,11 +76,6 @@ function loadWitPanel(): Promise<WitPanelType> {
 }
 
 /** What the toasts rise above and line up with: the bottom bar, and the send button in it. */
-interface Dock {
-  bar: RefObject<HTMLDivElement | null>;
-  send: RefObject<HTMLDivElement | null>;
-}
-
 /** What a closing needs of the editor: whether input is frozen, the IME composition in progress, and where the settling's blur took focus from. */
 interface CloseGate {
   frozen: boolean;
@@ -110,7 +113,6 @@ export function ComposePage() {
   const saver = useRef<Saver>(undefined);
   const gate = useRef<CloseGate>({ frozen: false, closings: 0 });
   const load = useRef<() => void>(() => {});
-  const dock = useRef<Dock>({ bar: { current: null }, send: { current: null } });
 
   useEffect(() => {
     const g = gate.current;
@@ -191,9 +193,7 @@ export function ComposePage() {
 
   if (failed !== undefined) return <Failed error={failed} retry={() => load.current()} />;
   if (!state) return <main />;
-  return (
-    <Compose state={state} saver={saver} gate={gate.current} frozen={frozen} dock={dock.current} />
-  );
+  return <Compose state={state} saver={saver} gate={gate.current} frozen={frozen} />;
 }
 
 /** The Wit panel's card while its code loads: the same place, empty, so nothing moves when it comes. */
@@ -416,13 +416,11 @@ function Compose({
   saver,
   gate,
   frozen,
-  dock,
 }: {
   state: ComposeState;
   saver: { current: Saver | undefined };
   gate: CloseGate;
   frozen: boolean;
-  dock: Dock;
 }) {
   const t = useT(state.locale);
   const currentT = useRef(t);
@@ -435,6 +433,10 @@ function Compose({
   const [initial, setInitial] = useState({ body: state.body, n: 0 }); // n remounts the editor
   const [fieldsKey, setFieldsKey] = useState(0); // remounts the fields
   const [from, setFrom] = useState(state.from);
+  const [identity, setIdentity] = useState(state.identity); // ADR 0045: 0 is the account's own address
+  const [alias, setAlias] = useState(state.alias ?? 0); // ADR 0053: the SimpleLogin alias it is sent from, 0 none
+  const [aliasFor, setAliasFor] = useState(0); // the account a new alias is asked for, 0 while closed
+  const [pickAlias, setPickAlias] = useState(false); // "Other alias…" open
   const [accounts, setAccounts] = useState(state.accounts);
   const [signatures, setSignatures] = useState(state.signatures);
   const [fromProgram, setFromProgram] = useState(state.fromProgram); // ADR 0043: check before sending
@@ -471,8 +473,9 @@ function Compose({
   const busy = useRef(false);
   const [savedAt, setSavedAt] = useState(() => fmt(new Date(state.updatedAt)));
   const [, rerender] = useState(0);
-  const refresh = useRef(false); // a reload skipped while the saver was busy: retried once idle
-  const reloadRef = useRef(async () => {});
+  // a reload skipped while the saver was busy, retried once idle: elsewhere is its own (reload)
+  const refresh = useRef<{ elsewhere: boolean }>(undefined);
+  const reloadRef = useRef(async (_elsewhere?: boolean) => {});
 
   // Created in an effect so StrictMode's discarded mount is disposed, not left with a live timer; a
   // layout one, re-rendered at once, so no input reaches the editor before the saver (an edit then is lost).
@@ -503,9 +506,10 @@ function Compose({
         }
       }
       last = n.status;
-      if (!n.busy && refresh.current) {
-        refresh.current = false;
-        void reloadRef.current(); // a reload skipped while busy: read again, checked again
+      const r = refresh.current;
+      if (!n.busy && r) {
+        refresh.current = undefined;
+        void reloadRef.current(r.elsewhere); // a reload skipped while busy: read again, checked again
       }
       rerender((i) => i + 1);
     });
@@ -521,6 +525,8 @@ function Compose({
   // Wit, when a model is configured. The page tracks what locks the body: a run streaming in the
   // panel or a ⌘K run, an edit waiting (reviewed in place of the body), a reload in flight.
   const [wit, setWit] = useState<{ tr: WitTransport; history: WitHistory; n: number }>();
+  // what the panel's input and queue hold, kept across its remount after ⌘K
+  const kept = useRef<Kept>({ draft: "", quoted: [], queue: [] });
   const [WitPanel, setWitPanel] = useState(() => witPanel); // its code, once loaded
   // The conversation's model and reasoning effort, as the next question asks on them (the Wit
   // page's chip): the history's, until one is picked.
@@ -583,6 +589,8 @@ function Compose({
       setAccounts(l.accounts); // the account may be one added since the window opened
       setSignatures(l.signatures);
       setFrom(l.from);
+      setIdentity(l.identity);
+      setAlias(l.alias ?? 0);
       setFromProgram(l.fromProgram);
       setSignature(sigOf(l));
       setQuote(l.quote);
@@ -603,8 +611,9 @@ function Compose({
 
   // Reads the draft after a run or a decision; the newest read wins. Skipped in conflict, when the
   // stored revision is not newer, or with a local edit since the run; while the saver is busy,
-  // read again once it is idle.
-  const reload = async () => {
+  // read again once it is idle. elsewhere: the draft changed outside this window (Wit's edit_draft,
+  // bound to the revision the window saved): no run of its own, so only unsaved input keeps it.
+  const reload = async (elsewhere = false) => {
     const n = ++reloads.current;
     setReloading(true);
     setReloadErr("");
@@ -613,10 +622,14 @@ function Compose({
       const s = saver.current;
       if (n !== reloads.current || !s) return;
       if (s.busy) {
-        refresh.current = true;
+        refresh.current = { elsewhere: elsewhere || !!refresh.current?.elsewhere };
         return;
       }
       if (s.status === "conflict" || s.dirty || l.revision <= s.revision) return;
+      if (elsewhere) {
+        setApplied(false); // an undo of an earlier run would be stale now
+        return take(l);
+      }
       if (edits.current !== runEdits.current) return;
       take(l);
       setApplied(true);
@@ -632,6 +645,7 @@ function Compose({
   };
 
   reloadRef.current = reload;
+  useEffect(() => events.draftChanged.on(() => void reloadRef.current(true)), []);
 
   // The panel follows the draft's conversation again (after ⌘K: the one its edit waits in).
   const refollow = () => {
@@ -784,13 +798,20 @@ function Compose({
       setSending(false);
     }
   };
-  const onFrom = async (id: number) => {
-    if (!sv || id === from) return;
-    const prev = from;
-    setFrom(id);
+  const onFrom = async (account: number, ident: number) => {
+    if (!sv || (account === from && ident === identity && alias === 0)) return;
+    const prev = { from, identity, alias };
+    const back = () => {
+      setFrom(prev.from);
+      setIdentity(prev.identity);
+      setAlias(prev.alias);
+    };
+    setFrom(account);
+    setIdentity(ident);
+    setAlias(0); // another From is no SimpleLogin alias
     try {
-      const r = await sv.run((rev) => api.setAccount(id, rev));
-      if (!r || r.conflict) setFrom(prev);
+      const r = await sv.run((rev) => api.setFrom(account, ident, rev));
+      if (!r || r.conflict) back();
       else {
         setSignature(sigOf(r));
         setSavedAt(fmt(new Date(r.updatedAt)));
@@ -798,9 +819,14 @@ function Compose({
           ++smimeSeq.current;
           setSmime(r.smime);
         }
+        // The identity's Reply-To may have replaced the draft's: shown, and kept by the next save.
+        if (r.replyTo !== cur.current.replyTo) edit({ replyTo: r.replyTo });
+        // On a reply, an identity shown as a mailbox keeps its group in Cc (ADR 0052).
+        const cc = r.cc ?? [];
+        if (JSON.stringify(cc) !== JSON.stringify(cur.current.cc)) edit({ cc });
       }
     } catch (e) {
-      setFrom(prev);
+      back();
       failure(e);
     }
   };
@@ -860,6 +886,38 @@ function Compose({
       setSmimeImporting(false);
     }
   };
+  // A SimpleLogin alias (ADR 0053): the account it goes through first, if another, then the alias.
+  const onAlias = async (account: number, al: number) => {
+    if (!sv || (account === from && al === alias)) return;
+    const prev = { from, identity, alias };
+    const back = () => {
+      setFrom(prev.from);
+      setIdentity(prev.identity);
+      setAlias(prev.alias);
+    };
+    setFrom(account);
+    setIdentity(0);
+    setAlias(al);
+    try {
+      if (account !== prev.from || prev.identity !== 0) {
+        const r = await sv.run((rev) => api.setFrom(account, 0, rev));
+        if (!r || r.conflict) return back();
+        setSignature(sigOf(r));
+        if (r.smime) {
+          ++smimeSeq.current;
+          setSmime(r.smime);
+        }
+      }
+      const r = await sv.run((rev) => api.setAlias(al, rev));
+      if (!r || r.conflict) back();
+      else setSavedAt(fmt(new Date(r.updatedAt)));
+    } catch (e) {
+      back();
+      failure(e);
+    }
+  };
+  const createAlias = async (a: NewAlias) =>
+    api.newAlias(aliasFor, a.random, a.prefix, a.signedSuffix, a.note);
   const onSignature = async (id: number) => {
     if (!sv) return;
     try {
@@ -1036,6 +1094,8 @@ function Compose({
         setAccounts(l.accounts);
         setSignatures(l.signatures);
         setFrom(l.from);
+        setIdentity(l.identity);
+        setAlias(l.alias ?? 0);
         setFromProgram(l.fromProgram);
         setSignature(sigOf(l));
         setQuote(l.quote);
@@ -1191,9 +1251,14 @@ function Compose({
                 accounts={accounts}
                 menu={api.popupMenu}
                 from={from}
+                identity={identity}
                 onFrom={onFrom}
                 signatures={signatures}
                 onSignature={onSignature}
+                alias={alias}
+                onAlias={onAlias}
+                onNewAlias={setAliasFor}
+                onPickAlias={() => setPickAlias(true)}
                 to={f.to}
                 cc={f.cc}
                 bcc={f.bcc}
@@ -1201,6 +1266,33 @@ function Compose({
                 subject={f.subject}
                 onChange={(e: FieldsEdit) => edit(e)}
                 onSearch={api.searchContacts}
+                t={t}
+              />
+              <AliasPicker
+                open={pickAlias}
+                aliases={allAliases(accounts)}
+                onPick={(x) => {
+                  setPickAlias(false);
+                  onAlias(aliasAccount(accounts, x.alias.id, from), x.alias.id);
+                }}
+                onClose={() => setPickAlias(false)}
+                t={t}
+              />
+              <AliasDialog
+                open={aliasFor !== 0}
+                options={api.aliasOptions}
+                create={createAlias}
+                onCreated={(a) => {
+                  const account = aliasFor;
+                  setAliasFor(0);
+                  setAccounts((l) =>
+                    l.map((x) =>
+                      x.id === account ? { ...x, aliases: [...(x.aliases ?? []), a] } : x,
+                    ),
+                  );
+                  onAlias(account, a.id);
+                }}
+                onClose={() => setAliasFor(0)}
                 t={t}
               />
               {/* The body: locked while Wit writes or an edit waits (typing there toasts why, once). */}
@@ -1344,11 +1436,7 @@ function Compose({
               </div>
             </div>
             {/* The toolbar (rendered by the editor into the slot, or idle while none shows), then Send. */}
-            <div
-              ref={dock.bar}
-              data-bar
-              className="mx-4 flex shrink-0 flex-wrap items-center gap-2 py-3"
-            >
+            <div data-bar className="mx-4 flex shrink-0 flex-wrap items-center gap-2 py-3">
               <div ref={setToolbarSlot} data-toolbar className="contents">
                 {!showEditor && <IdleToolbar t={t} attach={attach} />}
               </div>
@@ -1366,7 +1454,6 @@ function Compose({
                 onImportCert={(addr) => void importSMIMECert(addr)}
               />
               <SendBar
-                anchor={dock.send}
                 sending={sending}
                 frozen={locked}
                 anyway={warned}
@@ -1392,7 +1479,10 @@ function Compose({
                 info={state.wit}
                 history={wit.history}
                 key={wit.n}
-                locked={locked || witLocked}
+                // its own run and a ⌘K one do not lock it: a question sent meanwhile waits for them
+                locked={locked || !!current || reloading || sending}
+                busy={cmdkRun !== 0}
+                kept={kept}
                 review={
                   reviewing
                     ? {
@@ -1491,7 +1581,7 @@ function Compose({
           {t("compose.attach.drop")}
         </div>
       )}
-      <NativeToasts api={api} bar={dock.bar} input={dock.send} />
+      <NativeToasts api={api} />
     </main>
   );
 }

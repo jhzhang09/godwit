@@ -27,6 +27,8 @@ const (
 	ImportProgress      = "import.progress"       // an .eml import into AccountID handled Done of Total files
 	AddressBooksChanged = "address_books.changed" // address books, collections, order or synced cards changed
 	DraftsChanged       = "drafts.changed"        // a draft was created or deleted, or a program changed one (ADR 0043)
+	IdentitiesChanged   = "identities.changed"    // an account's 发件身份 were added, changed or removed (ADR 0047)
+	SimpleLoginChanged  = "simplelogin.changed"   // the SimpleLogin integration's settings, cached aliases or mailboxes changed (ADR 0053)
 	// NotificationClicked: the backend got a click on notification Notification
 	// while a ui client is connected; the interface opens what it shows. With
 	// none, the backend starts the interface for it instead.
@@ -86,6 +88,9 @@ type Event struct {
 	Done, Total int
 	// Notification is set on notification.clicked: the clicked notification's ID.
 	Notification string
+	// DraftID is set on a drafts.changed that changed one draft's content
+	// outside its compose window (Wit's edit_draft): one open on it reloads.
+	DraftID int64
 }
 
 // Bus fans events out to subscribers. Publish never blocks.

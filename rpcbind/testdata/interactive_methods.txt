@@ -29,10 +29,12 @@ ListAddressBooks
 ListApprovals
 ListConversations
 ListFolders
+ListIdentities
 ListLabels
 ListMessages
 ListOutbox
 ListSignatures
+ListSimpleLoginAliases
 ListThreads
 ListTranslators
 MessageLabels
@@ -51,10 +53,13 @@ RemoveAttachmentAt
 SaveDraft
 Search
 SetDraftAccount
+SetDraftFrom
+SetDraftSimpleLoginAlias
 SetFlags
 SetLabel
 SetUIForeground
 SignatureShown
+SimpleLogin
 SummaryArrivalState
 TaskModel
 ThreadDeadline

@@ -118,7 +118,7 @@ func (a *App) forward() {
 // setRoute shows r: results of queries for the old route are dropped, and
 // the page reads what it shows.
 func (a *App) setRoute(r Route) {
-	if a.goneLabel(r) || a.goneView(r) {
+	if a.goneLabel(r) || a.goneView(r) || a.goneMailbox(r) {
 		r = Route{Page: PageMail, View: core.View{Unified: "inbox"}}
 	}
 	a.mail.closeViewEditor()
@@ -146,6 +146,9 @@ func (a *App) setRoute(r Route) {
 // events also update the sync status at once.
 func (a *App) onEvent(ev events.Event) {
 	a.events++
+	if ev.Type == events.DraftsChanged && ev.DraftID != 0 {
+		a.plat.DraftChanged(ev.DraftID) // and the rest refreshes as for any drafts.changed
+	}
 	switch ev.Type {
 	case events.RunsChanged: // only the Wit sidebar shows it: no refresh of the rest
 		if p, ok := a.pages[PageWit].(*askPage); ok && a.route.Page == PageWit {

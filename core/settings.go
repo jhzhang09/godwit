@@ -72,10 +72,6 @@ type Settings struct {
 	// ExperimentalPOP3 (实验性 POP3) offers POP3 when adding an account; off
 	// by default. Off, POP3 accounts already added keep working.
 	ExperimentalPOP3 bool
-	// ExperimentalGraph (实验性 Microsoft Graph) offers Microsoft Graph when
-	// adding an Outlook account; off by default. Off, Graph accounts already
-	// added keep working.
-	ExperimentalGraph bool
 	// ExperimentalGmailAPI (实验性 Gmail API) offers Gmail API when adding a
 	// Gmail account with the user's own OAuth client; off by default. Off,
 	// Gmail API accounts already added keep working.
@@ -146,6 +142,10 @@ type Settings struct {
 	// by account ID, as the user left them; an account not in it takes the
 	// default (only the first is open).
 	SidebarAccountsOpen map[int64]bool
+	// SidebarFoldersClosed is which nested user folders are folded in the mail
+	// sidebar, by account ID and folder path key (segments joined by "\x00");
+	// folders not listed start open.
+	SidebarFoldersClosed map[int64][]string `json:",omitempty"`
 	// ListRowOrder is what leads a mail list row: ListRowSender (the default; "" too)
 	// puts who it is with first, ListRowSubject the subject.
 	ListRowOrder string

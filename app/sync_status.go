@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/godwit-email/godwit/core"
+	"github.com/godwit-email/godwit/core/auth"
 	"github.com/godwit-email/godwit/internal/i18n"
 	"github.com/godwit-email/godwit/internal/icons"
 	"github.com/godwit-email/godwit/internal/kit"
@@ -67,6 +68,11 @@ func (a *App) syncHealth(acc core.Account) syncHealth {
 		switch {
 		case oauthRefused(acc):
 			h.status, h.reason = i18n.T("settings.account.detail.auth_rejected"), i18n.T("shell.sync.refused.reason")
+			if canSwitchGraph(acc, accountProvider(a, acc)) { // signing in again may not help; Graph may
+				p := a.pages[PageSettings].(*settingsPage)
+				h.actions = append(h.actions, syncButton{label: i18n.T("settings.account.graph.switch"), disabled: p.toGraph[id] || p.reauth[id],
+					do: func() { p.switchToGraph(acc, false) }})
+			}
 		case acc.AuthType == "oauth":
 			h.status, h.reason = i18n.T("shell.sync.reauth"), i18n.T("shell.sync.reauth.reason")
 		case acc.StatusDetail == "credentials_missing":
@@ -97,9 +103,11 @@ func (a *App) syncHealth(acc core.Account) syncHealth {
 
 // oauthRefused reports that the receiving server refused a token the provider
 // had just issued: the sign-in has not expired, and signing in again may not
-// help. A sending-only refusal (a missing send consent) is fixed by signing in again.
+// help. A sending-only refusal (a missing send consent) is fixed by signing in again,
+// and so is Graph's, which refuses a grant without Mail.ReadWrite.
 func oauthRefused(acc core.Account) bool {
-	return acc.AuthType == "oauth" && acc.Status == "reauth_required" && acc.StatusDetail == "auth_rejected" && !acc.SendRefused
+	return acc.AuthType == "oauth" && acc.Status == "reauth_required" && acc.StatusDetail == "auth_rejected" && !acc.SendRefused &&
+		acc.Receiving.Protocol != auth.Graph
 }
 
 // failCause says what a failure of kind was: 连不上 imap.example.com…
@@ -116,7 +124,7 @@ func failCause(kind, host string) string {
 func (a *App) signInButton(acc core.Account) syncButton {
 	p := a.pages[PageSettings].(*settingsPage)
 	if acc.AuthType == "oauth" {
-		return syncButton{label: i18n.T("onboarding.relogin"), primary: true, do: func() { p.reauthorize(acc) }}
+		return syncButton{label: i18n.T("onboarding.relogin"), primary: true, disabled: p.reauth[acc.ID] || p.toGraph[acc.ID], do: func() { p.reauthorize(acc) }}
 	}
 	return syncButton{label: i18n.Tf("settings.account.login.update", secretName(accountProvider(a, acc))), primary: true, do: func() {
 		a.navigate(Route{Page: PageSettings, Settings: accountRoute(acc.ID)})

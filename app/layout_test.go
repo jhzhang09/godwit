@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/godwit-email/godwit/core"
@@ -168,5 +169,65 @@ func TestSidebarAccountFoldSaved(t *testing.T) {
 	h.app.accounts = append(h.app.accounts, core.Account{ID: accs[1].ID + 100})
 	if *newMailPage(h.app).accountOpen(accs[1].ID + 100) {
 		t.Fatal("a new account takes the default: folded")
+	}
+}
+
+// Nested user folder folds in the sidebar are saved in Settings.SidebarFoldersClosed
+// and survive a fresh mailPage (as after the 5-minute hidden exit or a restart);
+// expanding them again removes them so new or unfolded folders start open.
+func TestSidebarFolderFoldSaved(t *testing.T) {
+	h, accs := mailHarness(t, nil, "alice@example.com")
+	acc := accs[0]
+	for _, name := range []string{"Work", "Work/Clients", "Projects/Q4/Contracts", "Projects/Expenses"} {
+		if err := h.env.IMAP(acc.ID).User.Create(name, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.syncNow(acc)
+	h.waitMail("nested folders loaded", func() bool {
+		return h.tt.HasText("Clients") && h.tt.HasText("Contracts") && h.tt.HasText("Expenses")
+	})
+
+	// Fold a real parent folder via its chevron and a nested virtual parent by clicking its row.
+	if err := h.tt.Click(i18n.Tf("mail.folder.collapse", "Work")); err != nil {
+		t.Fatal(err)
+	}
+	h.until("Work folded", func() bool { return !h.tt.HasText("Clients") })
+	if err := h.tt.Click("Q4"); err != nil {
+		t.Fatal(err)
+	}
+	h.until("Q4 folded", func() bool { return !h.tt.HasText("Contracts") && h.tt.HasText("Expenses") })
+
+	wantClosed := []string{"Projects\x00Q4", "Work"}
+	h.until("folder folds saved", func() bool {
+		st, err := h.env.Svc.GetSettings(context.Background())
+		return err == nil && slices.Equal(st.SidebarFoldersClosed[acc.ID], wantClosed)
+	})
+
+	restarted := newMailPage(h.app)
+	if *restarted.folderOpenState(acc.ID, "Work") {
+		t.Fatal("Work reopened after restart")
+	}
+	if *restarted.folderOpenState(acc.ID, "Projects\x00Q4") {
+		t.Fatal("Projects/Q4 reopened after restart")
+	}
+	if !*restarted.folderOpenState(acc.ID, "Projects") {
+		t.Fatal("unfolded parent Projects should stay open after restart")
+	}
+
+	// Expanding both clears them from Settings.SidebarFoldersClosed.
+	if err := h.tt.Click(i18n.Tf("mail.folder.expand", "Work")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.tt.Click("Q4"); err != nil {
+		t.Fatal(err)
+	}
+	h.until("folder folds cleared", func() bool {
+		st, err := h.env.Svc.GetSettings(context.Background())
+		return err == nil && len(st.SidebarFoldersClosed) == 0
+	})
+	restarted = newMailPage(h.app)
+	if !*restarted.folderOpenState(acc.ID, "Work") || !*restarted.folderOpenState(acc.ID, "Projects\x00Q4") {
+		t.Fatal("re-expanded folders should start open after restart")
 	}
 }

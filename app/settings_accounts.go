@@ -484,19 +484,67 @@ func (p *settingsPage) startReauth(acc core.Account, client core.OAuthClient) {
 	new(browserLogin).Start(a, signInRequest{Provider: acc.Provider, Hint: acc.Email, Client: client}, func(s signIn, err error) {
 		if err != nil {
 			delete(p.reauth, id)
+			delete(p.toGraph, id)
 			a.toastErr(err)
 			return
 		}
 		a.writes.Chain(accountRoute(id), func(ctx context.Context) error { return a.svc.Reauthorize(ctx, id, s.Flow) }, func(err error) {
 			delete(p.reauth, id)
-			if err != nil {
+			switch {
+			case err != nil:
+				delete(p.toGraph, id)
 				a.toastErr(err)
-			} else {
+			case p.toGraph[id]: // the switch asked for this sign-in
+				p.switchToGraph(acc, true)
+			default:
 				a.toastAs(kit.ToastSuccess, i18n.T("settings.account.reauth.done"))
 			}
 			a.load()
 		})
 	})
+}
+
+// canSwitchGraph reports that the account may move to Microsoft Graph in
+// place: an Outlook account receiving over IMAP with OAuth.
+func canSwitchGraph(acc core.Account, prov auth.Provider) bool {
+	return acc.AuthType == "oauth" && acc.Receiving.Protocol == auth.IMAP && canGraph(prov)
+}
+
+// switchToGraph moves the account to Microsoft Graph after its earlier
+// writes. A sign-in that does not allow Graph signs in again in the browser,
+// once, and then switches; signedIn is that second try.
+func (p *settingsPage) switchToGraph(acc core.Account, signedIn bool) {
+	a, id := p.a, acc.ID
+	if p.toGraph[id] && !signedIn { // one already runs, or waits for its sign-in
+		return
+	}
+	p.toGraph[id] = true // its buttons are disabled meanwhile, and signing in again
+	a.writes.Chain(accountRoute(id), func(ctx context.Context) error {
+		_, err := a.svc.SwitchToGraph(ctx, id)
+		return err
+	}, func(err error) {
+		switch {
+		case errors.Is(err, core.ErrGraphConsent) && !signedIn && acc.OAuthClientID == "":
+			a.toastAs(kit.ToastWarning, i18n.T("settings.account.graph.consent"))
+			p.startReauth(acc, core.OAuthClient{Account: id}) // toGraph stays: it switches once signed in
+		case err != nil:
+			delete(p.toGraph, id)
+			a.toastErr(err)
+		default:
+			delete(p.toGraph, id)
+			a.toastAs(kit.ToastSuccess, i18n.T("settings.account.graph.done"))
+		}
+		a.load()
+	})
+}
+
+// graphButton offers switchToGraph; banner: in a warning's tone.
+func (p *settingsPage) graphButton(c *ui.Context, acc core.Account, banner bool) {
+	o := kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Disabled: p.toGraph[acc.ID] || p.reauth[acc.ID]}
+	if banner && !o.Disabled {
+		o.Tone = kit.ToneWarning
+	}
+	kit.Button(c, i18n.T("settings.account.graph.switch"), o).Shrink(0).OnClick(func() { p.switchToGraph(acc, false) })
 }
 
 // accountProvider is the account's provider, or "other IMAP".
@@ -585,7 +633,12 @@ func (p *settingsPage) accountView(c *ui.Context, acc core.Account) {
 		if oauthRefused(acc) {
 			title, msg = "", i18n.T("shell.sync.refused.reason")
 		}
-		kit.TitledAlert(c, kit.ToneWarning, title, msg, func() { p.authButton(c, acc, prov, true) })
+		kit.TitledAlert(c, kit.ToneWarning, title, msg, func() {
+			if oauthRefused(acc) && canSwitchGraph(acc, prov) { // signing in again may not help; Graph may
+				p.graphButton(c, acc, true)
+			}
+			p.authButton(c, acc, prov, true)
+		})
 	}
 
 	row := func(label, desc string, control func() ui.Element) func() {
@@ -696,6 +749,7 @@ func (p *settingsPage) accountView(c *ui.Context, acc core.Account) {
 			}
 		})
 	}
+	p.identitiesSection(c, acc)
 	// The text area is the section's body, with no card around it, as macOS shows a long text.
 	ui.Column(c).Gap(theme.SectionGap).Children(func() {
 		sectionTitle(c, i18n.T("settings.account.ai"))
@@ -795,6 +849,9 @@ func (p *settingsPage) accountView(c *ui.Context, acc core.Account) {
 		if rp != auth.Graph && rp != auth.GmailAPI {
 			login = append(login, row(i18n.T("settings.account.servers"), i18n.T("settings.account.servers.help"), editServers))
 		}
+	}
+	if canSwitchGraph(acc, prov) {
+		login = append(login, row("Microsoft Graph", i18n.T("settings.account.graph.help"), func() ui.Element { p.graphButton(c, acc, false); return ui.Element{} }))
 	}
 	settingsSection(c, i18n.T("settings.account.login"), "", login...)
 	settingsSection(c, i18n.T("settings.account.export"), "",
@@ -1120,6 +1177,7 @@ func (p *settingsPage) authButton(c *ui.Context, acc core.Account, prov auth.Pro
 	if p.reauth[acc.ID] {
 		label, o.Disabled = i18n.T("settings.account.reauth.waiting"), true
 	}
+	o.Disabled = o.Disabled || p.toGraph[acc.ID] // the switch signs in again itself if it must
 	if banner && !o.Disabled {
 		kit.Button(c, label, kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: kit.ToneWarning}).Shrink(0).OnClick(func() { p.reauthorize(acc) })
 		return
@@ -1296,6 +1354,8 @@ func (p *settingsPage) dialogView(c *ui.Context) {
 				}
 			})
 		}
+	case "identity", "identity_remove":
+		title, desc, label, opts, body, confirm, incomplete = p.identityDialog(c, acc)
 	case "cache":
 		title = i18n.T("settings.account.clear_cache.title")
 		desc = i18n.T("settings.account.clear_cache.body")
@@ -1365,7 +1425,7 @@ func (p *settingsPage) dialogView(c *ui.Context) {
 			kit.Alert(c, kit.ToneDanger, humanize(p.dlgErr), nil)
 		}
 	}
-	confirmOnly := p.dialog == "remove" || p.dialog == "cache" // a question to answer, not a form to close
+	confirmOnly := p.dialog == "remove" || p.dialog == "cache" || p.dialog == "identity_remove" // a question to answer, not a form to close
 	kit.Dialog(c, &p.open, title, kit.DialogOpts{Size: size, Desc: desc, Close: i18n.T("common.close"), Alert: confirmOnly}, content, func() {
 		kit.Button(c, i18n.T("common.cancel"), kit.ButtonOpts{Variant: kit.Outline}).OnClick(p.closeDialog)
 		opts.Disabled = p.busy || incomplete

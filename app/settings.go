@@ -49,7 +49,7 @@ type settingsPage struct {
 	forms         map[int64]*accountForm
 	usage         map[int64]int64    // attachment cache bytes per account; absent until read
 	boxes         map[int64]*mailbox // 邮箱行为 per account; absent until read
-	dialog        string             // the open dialog: "password", "client", "servers", "remove", "cache"; "" none
+	dialog        string             // the open dialog: "password", "client", "servers", "remove", "cache", "identity", "identity_remove"; "" none
 	dlgAcc        int64              // the account the dialog is about
 	dlgGen        uint64             // bumped per dialog opened; an older dialog's result leaves it alone
 	open          bool               // the dialog shows; Escape or a click outside clears it
@@ -62,8 +62,10 @@ type settingsPage struct {
 	iconUpload    []byte                         // the icon dialog's uploaded image, over iconSelected
 	iconPreview   ui.ImageSource                 // iconUpload decoded
 	servers       serverForm                     // the servers dialog's fields
+	identity      identityForm                   // the identity dialogs' fields (ADR 0045)
 	reauth        map[int64]bool                 // a browser sign-in runs for the account
 	rechecking    map[int64]bool                 // a receive-only account's sending check runs
+	toGraph       map[int64]bool                 // a switch to Microsoft Graph runs, or waits for the sign-in it asked for
 	smimeCerts    map[int64][]core.SMIMEIdentity // cached personal S/MIME identities per account
 	smimeLoaded   map[int64]bool
 	smimeLoading  map[int64]bool
@@ -148,7 +150,7 @@ type settingsPage struct {
 }
 
 func newSettingsPage(a *App) *settingsPage {
-	return &settingsPage{a: a, forms: map[int64]*accountForm{}, usage: map[int64]int64{}, imgSize: -1, appDates: -1, boxes: map[int64]*mailbox{}, reauth: map[int64]bool{}, rechecking: map[int64]bool{}, sigDocs: map[int64]sigDoc{},
+	return &settingsPage{a: a, forms: map[int64]*accountForm{}, usage: map[int64]int64{}, imgSize: -1, appDates: -1, boxes: map[int64]*mailbox{}, reauth: map[int64]bool{}, rechecking: map[int64]bool{}, toGraph: map[int64]bool{}, sigDocs: map[int64]sigDoc{},
 		secDays: 30,
 		update:  a.svc.UpdateAccount, models: &modelsView{a: a, checkService: a.svc.CheckModelService, testService: a.svc.TestCapability, testPlugin: a.svc.TestPluginModel, serviceAvatar: a.svc.ModelServiceAvatar}, ext: &extView{a: a}, labels: newLabelsView(a), rules: &rulesView{a: a}, addressBooks: newAddressBooksView(a)}
 }
@@ -524,6 +526,8 @@ func (p *settingsPage) privacyView(c *ui.Context, sec string) {
 		pageHeading(c, pageName(sec), i18n.T("settings.security.sub"))
 	case "images":
 		pageHeading(c, pageName(sec), i18n.T("settings.remote_images.page.sub"))
+	case "simplelogin":
+		pageHeading(c, pageName(sec), i18n.T("settings.simplelogin.sub"))
 	default:
 		pageHeading(c, pageName(sec), i18n.T("settings.blocked.sub"))
 	}
@@ -537,6 +541,8 @@ func (p *settingsPage) privacyView(c *ui.Context, sec string) {
 	case "images":
 		p.remoteImagesView(c)
 		p.trustedView(c)
+	case "simplelogin":
+		p.simpleLoginView(c)
 	default:
 		p.blockedView(c)
 	}

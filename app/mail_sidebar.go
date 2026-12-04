@@ -185,6 +185,10 @@ func (p *mailPage) Sidebar(c *ui.Context) {
 			if !isArchive(acc) {
 				if inbox, subs, ok := p.inboxTree(acc.ID); ok {
 					p.inboxAccountRow(c, acc, inbox, subs)
+					for _, i := range a.mailboxIdentities(acc.ID) { // its identities' mailboxes, one step in (ADR 0052)
+						p.mailboxRow(c, acc, i, 8)
+					}
+					p.simpleLoginRows(c, acc, 8)
 				}
 			}
 		}
@@ -351,6 +355,106 @@ func (p *mailPage) inboxTree(accID int64) (inbox sideFolder, subs []sideFolder, 
 	return sideFolder{}, nil, false
 }
 
+// simpleLoginName is how the sidebar names a row of the SimpleLogin
+// mailbox: "SimpleLogin" for the whole, an alias by its name or its
+// address's local part.
+func simpleLoginName(b core.SimpleLoginBox) string {
+	if b.Alias == "" {
+		return "SimpleLogin"
+	}
+	if b.Name != "" {
+		return b.Name
+	}
+	local, _, _ := strings.Cut(b.Alias, "@")
+	return local + "@"
+}
+
+// simpleLoginRows are the account's SimpleLogin mailbox (ADR 0053) under
+// its inbox: one row for all of it, and while it or one of its aliases is
+// shown, a row per alias that has mail there, one step further in.
+func (p *mailPage) simpleLoginRows(c *ui.Context, acc core.Account, indent float32) {
+	whole, ok := p.simpleLoginBox(acc.ID, "")
+	if !ok {
+		return
+	}
+	p.simpleLoginRow(c, acc, whole, indent)
+	if a, _, ok := simpleLoginOf(p.view); !ok || a != acc.ID {
+		return
+	}
+	for _, b := range p.simpleLogin {
+		if b.AccountID == acc.ID && b.Alias != "" {
+			p.simpleLoginRow(c, acc, b, indent+4)
+		}
+	}
+}
+
+// simpleLoginRow is a row of the SimpleLogin mailbox, with its unread count.
+func (p *mailPage) simpleLoginRow(c *ui.Context, acc core.Account, b core.SimpleLoginBox, indent float32) {
+	t := theme.Of(c)
+	v := core.SimpleLoginView(acc.ID, b.Alias)
+	on := p.viewShown(v)
+	icon, label := "shield", i18n.Tf("mail.simplelogin.label", accountName(acc))
+	if b.Alias != "" {
+		icon, label = "at", i18n.Tf("mail.mailbox.label", b.Alias)
+	}
+	item := kit.SidebarItem(c, kit.SidebarItemOpts{
+		Selected: on, Covered: p.viewEdit != nil, Muted: !on, Indent: indent,
+		OnClick: func() { p.a.navigate(Route{Page: PageMail, View: v}) },
+	}).Label(label)
+	p.sideStop(item, v)
+	item.Children(func() {
+		kit.SidebarIcon(c, item, icon, on)
+		ui.Text(c, simpleLoginName(b)).SingleLine().Grow(1).Shrink(1).Role(ui.RoleNone)
+		if b.Unread > 0 {
+			kit.Text(c, strconv.Itoa(b.Unread), t.Text.Xs).TextColor(t.Muted)
+		}
+	})
+	item.ContextMenu(func(m *ui.Menu) {
+		if m.Item(i18n.T("mail.mark_all_read")).Disabled(b.Unread == 0).Chosen() {
+			p.markViewAsRead(v)
+		}
+		if b.Alias == "" {
+			m.Separator()
+			for _, mode := range []struct{ mode, key string }{{core.MailboxAlso, "settings.simplelogin.mailbox.also"}, {core.MailboxOnly, "settings.simplelogin.mailbox.only"}, {core.MailboxOff, "settings.simplelogin.mailbox.off"}} {
+				if m.Item(i18n.T(mode.key)).Checked(p.a.sl.state.Mailbox == mode.mode).Chosen() {
+					p.a.setSimpleLoginMailbox(mode.mode)
+				}
+			}
+		}
+		m.Separator()
+		p.accountItems(m, acc, 0)
+	})
+}
+
+// mailboxRow is an identity's mailbox (core.IdentityView) under its
+// account's inbox, with its unread count.
+func (p *mailPage) mailboxRow(c *ui.Context, acc core.Account, i core.Identity, indent float32) {
+	t := theme.Of(c)
+	v := core.IdentityView(i.ID)
+	on := p.viewShown(v)
+	name := mailboxName(i)
+	unread := p.mailboxUnread[i.ID]
+	item := kit.SidebarItem(c, kit.SidebarItemOpts{
+		Selected: on, Covered: p.viewEdit != nil, Muted: !on, Indent: indent,
+		OnClick: func() { p.a.navigate(Route{Page: PageMail, View: v}) },
+	}).Label(i18n.Tf("mail.mailbox.label", i.Email))
+	p.sideStop(item, v)
+	item.Children(func() {
+		kit.SidebarIcon(c, item, "at", on)
+		ui.Text(c, name).SingleLine().Grow(1).Shrink(1).Role(ui.RoleNone)
+		if unread > 0 {
+			kit.Text(c, strconv.Itoa(unread), t.Text.Xs).TextColor(t.Muted)
+		}
+	})
+	item.ContextMenu(func(m *ui.Menu) {
+		if m.Item(i18n.T("mail.mark_all_read")).Disabled(unread == 0).Chosen() {
+			p.markViewAsRead(v)
+		}
+		m.Separator()
+		p.accountItems(m, acc, 0)
+	})
+}
+
 // inboxAccountRow is an account's inbox listed directly under All Inboxes, with
 // any inbox subfolders expandable beneath it without listing non-inbox folders.
 func (p *mailPage) inboxAccountRow(c *ui.Context, acc core.Account, f sideFolder, subs []sideFolder) {
@@ -489,7 +593,7 @@ func (p *mailPage) account(c *ui.Context, acc core.Account) {
 						continue
 					}
 					hide = ""
-					fOpen := boolAt(p.folderOpen, folderKey{acc.ID, f.key}, true)
+					fOpen := p.folderOpenState(acc.ID, f.key)
 					if f.kids && !*fOpen {
 						hide = f.key + "\x00"
 					}
@@ -547,7 +651,10 @@ func (p *mailPage) folderRow(c *ui.Context, f sideFolder, open *bool) {
 	}
 	real := f.ID != 0 || f.Role != ""
 	on := real && p.viewShown(v)
-	toggle := func() { *open = !*open }
+	toggle := func() {
+		*open = !*open
+		p.saveFolderOpen(f.AccountID, f.key, *open)
+	}
 	click := func() { p.a.navigate(Route{Page: PageMail, View: v}) }
 	if !real {
 		click = toggle
@@ -625,6 +732,47 @@ func (p *mailPage) folderRow(c *ui.Context, f sideFolder, open *bool) {
 			p.accountItems(m, acc, target)
 		}
 	})
+}
+
+// folderOpenState is whether a user folder's children show in the sidebar:
+// as the user left it (Settings.SidebarFoldersClosed), else open.
+func (p *mailPage) folderOpenState(accID int64, path string) *bool {
+	open := path == "" || !slices.Contains(p.a.settings.SidebarFoldersClosed[accID], path)
+	return boolAt(p.folderOpen, folderKey{accID, path}, open)
+}
+
+// saveFolderOpen saves a user folder's fold in Settings.SidebarFoldersClosed;
+// open is the default, so only folded paths are stored.
+func (p *mailPage) saveFolderOpen(accID int64, path string, open bool) {
+	if path == "" {
+		return
+	}
+	cur := p.a.settings.SidebarFoldersClosed[accID]
+	wasClosed := slices.Contains(cur, path)
+	if wasClosed == !open {
+		return
+	}
+	st := p.a.settings
+	st.SidebarFoldersClosed = maps.Clone(st.SidebarFoldersClosed)
+	if st.SidebarFoldersClosed == nil {
+		st.SidebarFoldersClosed = map[int64][]string{}
+	}
+	next := slices.Clone(cur)
+	if open {
+		next = slices.DeleteFunc(next, func(s string) bool { return s == path })
+	} else {
+		next = append(next, path)
+		slices.Sort(next)
+	}
+	if len(next) == 0 {
+		delete(st.SidebarFoldersClosed, accID)
+	} else {
+		st.SidebarFoldersClosed[accID] = next
+	}
+	if len(st.SidebarFoldersClosed) == 0 {
+		st.SidebarFoldersClosed = nil
+	}
+	p.a.changeSettings(st)
 }
 
 // accountOpen is whether an account's folders show in the sidebar: as the

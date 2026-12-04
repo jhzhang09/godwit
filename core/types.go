@@ -93,6 +93,10 @@ type Folder struct {
 	Delim         string // the server's hierarchy delimiter in Name, "" when flat
 	Unread        int
 	Total         int
+	// MailboxUnread is an inbox's unread mail that shows under the
+	// mailboxes of its account's identities whose Mailbox is only, left out
+	// of Unread (ADR 0052): the unified inbox counts it back.
+	MailboxUnread int
 }
 
 // ServerSettings replaces an account's username and servers. An empty
@@ -106,8 +110,7 @@ type ServerSettings struct {
 // protocol and where its server is. Receiving is auth.IMAP, auth.JMAP
 // (only with Settings.ExperimentalJMAP to add one), auth.EWS (only with
 // Settings.ExperimentalEWS to add one), auth.POP3 (only with
-// Settings.ExperimentalPOP3) or auth.Graph (only with
-// Settings.ExperimentalGraph). JMAP, EWS and Graph accounts send through their
+// Settings.ExperimentalPOP3) or auth.Graph. JMAP, EWS and Graph accounts send through their
 // receiving protocol; other accounts send through auth.SMTP (or auth.Graph
 // once OAuth SMTP AUTH is refused). An empty Protocol in input is auth.IMAP
 // and auth.SMTP.

@@ -765,6 +765,11 @@ func TestMailDragSpringOpenFolderAndCloseOnLeave(t *testing.T) {
 		h.tt.Frame()
 		return !h.tt.HasText("Expenses")
 	})
+	// Spring-opening and closing during drag must not erase the saved fold.
+	h.until("Projects fold still persisted", func() bool {
+		st, err := h.env.Svc.GetSettings(context.Background())
+		return err == nil && slices.Contains(st.SidebarFoldersClosed[acc.ID], "Projects")
+	})
 }
 
 // TestMailDragSpringOpenAccountAndCloseWithoutSaving verifies that a collapsed

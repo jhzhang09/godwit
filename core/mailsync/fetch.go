@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -35,14 +36,18 @@ var BackfillPage = 1000
 // next round goes on. Tests lower it.
 var BackfillPages = 2
 
-// headerFields are the header fields a sync stores of each message.
-var headerFields = []string{"MESSAGE-ID", "DATE", "SUBJECT", "FROM", "TO", "CC", "REFERENCES", "IN-REPLY-TO", "REPLY-TO", "LIST-UNSUBSCRIBE", "LIST-UNSUBSCRIBE-POST", "LIST-ID", "AUTO-SUBMITTED", "PRECEDENCE", "AUTHENTICATION-RESULTS", "DKIM-SIGNATURE", "RECEIVED", "MIME-VERSION", "CONTENT-TYPE", "X-GODWIT-RULE"}
+// headerFields are the header fields a sync stores of each message. The
+// X-SimpleLogin ones tell mail SimpleLogin forwarded from an alias
+// (mail.SimpleLoginAlias).
+var headerFields = []string{"MESSAGE-ID", "DATE", "SUBJECT", "FROM", "TO", "CC", "REFERENCES", "IN-REPLY-TO", "REPLY-TO", "LIST-UNSUBSCRIBE", "LIST-UNSUBSCRIBE-POST", "LIST-ID", "AUTO-SUBMITTED", "PRECEDENCE", "AUTHENTICATION-RESULTS", "DKIM-SIGNATURE", "RECEIVED", "MIME-VERSION", "CONTENT-TYPE", "X-GODWIT-RULE",
+	"X-SIMPLELOGIN-TYPE", "X-SIMPLELOGIN-ENVELOPE-TO", "X-SIMPLELOGIN-ORIGINAL-FROM"}
 
 // account is a sync's view of the account: limit > 0 keeps the newest limit
 // messages per folder, else months > 0 the mail since the cutoff, else all.
 type account struct {
 	id        int64
 	email     string
+	selves    []string // email and the account's 发件身份' addresses: the user's own
 	limit     int
 	months    int
 	cursor    string // the backend's account cursor
@@ -179,6 +184,14 @@ func run(ctx context.Context, db *store.DB, recv backend.Receiver, accountID int
 			return more, err
 		}
 		r.orphans = purged
+	}
+	if s.stable { // mail kept moving to this backend that the full round did not Adopt is not on the server
+		if _, err := db.Execute(ctx, `DELETE FROM message_locations WHERE server_ref IS NULL
+			AND folder_id IN (SELECT id FROM folders WHERE account_id = ?1 AND server_ref IS NOT NULL)
+			AND EXISTS (SELECT 1 FROM messages WHERE id = message_locations.message_id AND server_id IS NULL)
+			AND NOT EXISTS (SELECT 1 FROM ops WHERE message_id = message_locations.message_id AND state IN `+unfinished+`)`, accountID); err != nil {
+			return more, err
+		}
 	}
 	// An inbox-only account's mail without a location left stays: only a completed purge deletes it.
 	if err := dropOrphans(ctx, db, accountID, r.orphans, !r.inboxOnly, s.stable, s.allMail, &r); err != nil {
@@ -516,6 +529,41 @@ func (s *syncRun) KnownIDs(ctx context.Context, ids []string) (map[string]bool, 
 	return out, nil
 }
 
+// Adopt is backend.Adopter's: a message shown in folder at no server location
+// there and without a server_id (one an account kept moving to another
+// backend) takes the server_id of ids with its Message-ID; locate then gives
+// it its location. Of twins the lowest id goes first, one per server_id. A
+// kept message moved before its folder's first sync lost its location there
+// (ShowIn): the only one of the account with that Message-ID and a move
+// queued takes it wherever ids are, and the move then pushes from there.
+func (s *syncRun) Adopt(ctx context.Context, ref backend.FolderRef, ids map[string]string) error {
+	f := s.folders[ref]
+	if f == nil || len(ids) == 0 {
+		return nil
+	}
+	// A location kept without its server_ref, of a message without a server_id.
+	const waiting = `FROM messages m JOIN message_locations l ON l.message_id = m.id
+		WHERE l.folder_id = ?2 AND l.server_ref IS NULL AND m.server_id IS NULL`
+	// A kept message at no server location with a move queued.
+	const moved = `FROM messages WHERE account_id = ?3 AND server_id IS NULL AND ` + unlocated + `
+		AND EXISTS (SELECT 1 FROM ops WHERE message_id = messages.id AND kind = 'move' AND state IN ` + unfinished + `)`
+	// Most folders have none. ?1 is the UPDATEs'.
+	r, err := s.db.Query(ctx, "SELECT EXISTS (SELECT 1 "+waiting+") OR EXISTS (SELECT 1 "+moved+")", nil, f.id, s.a.id)
+	if err != nil || len(r.Values) == 0 || store.Int(r.Values[0][0]) == 0 {
+		return err
+	}
+	const free = ` AND NOT EXISTS (SELECT 1 FROM messages WHERE account_id = ?3 AND server_id = ?1)`
+	var stmts []sqlite.Statement
+	for _, sid := range slices.Sorted(maps.Keys(ids)) {
+		args := []any{sid, f.id, s.a.id, ids[sid]}
+		stmts = append(stmts,
+			sqlite.Statement{SQL: `UPDATE messages SET server_id = ?1 WHERE id = (SELECT min(m.id) ` + waiting + ` AND m.account_id = ?3 AND m.message_id = ?4)` + free, Args: args},
+			sqlite.Statement{SQL: `UPDATE messages SET server_id = ?1 WHERE id = (SELECT min(id) ` + moved + ` AND message_id = ?4 AND ?2 IS NOT NULL HAVING count(*) = 1)` + free, Args: args})
+	}
+	_, err = s.db.Transaction(ctx, stmts)
+	return err
+}
+
 // HeldRefs is backend.Local's: which of refs folder has a location at.
 func (s *syncRun) HeldRefs(ctx context.Context, ref backend.FolderRef, refs []backend.MessageRef) (map[backend.MessageRef]bool, error) {
 	out := map[backend.MessageRef]bool{}
@@ -640,8 +688,17 @@ func loadAccount(ctx context.Context, db *store.DB, accountID int64) (*account, 
 	if len(rows.Values) == 0 {
 		return nil, fmt.Errorf("account %d not found", accountID)
 	}
-	return &account{id: accountID, email: store.Str(rows.Values[0][0]), limit: int(store.Int(rows.Values[0][1])),
-		months: int(store.Int(rows.Values[0][2])), cursor: store.Str(rows.Values[0][3]), inboxOnly: store.Int(rows.Values[0][4]) != 0}, nil
+	a := &account{id: accountID, email: store.Str(rows.Values[0][0]), limit: int(store.Int(rows.Values[0][1])),
+		months: int(store.Int(rows.Values[0][2])), cursor: store.Str(rows.Values[0][3]), inboxOnly: store.Int(rows.Values[0][4]) != 0}
+	ids, err := db.Query(ctx, "SELECT email FROM identities WHERE account_id = ?", accountID)
+	if err != nil {
+		return nil, err
+	}
+	a.selves = []string{a.email}
+	for _, r := range ids.Values {
+		a.selves = append(a.selves, store.Str(r[0]))
+	}
+	return a, nil
 }
 
 // resetFolder drops everything known about the folder's server locations, which
@@ -899,6 +956,7 @@ func toParsed(c *backend.Content) *mail.Parsed {
 		p.AutoSubmitted, p.Precedence = h.AutoSubmitted, h.Precedence
 		p.AuthenticationResults, p.AuthenticationTrace, p.DKIMSigned = h.AuthenticationResults, h.AuthenticationTrace, h.DKIMSigned
 		p.RuleSent = h.RuleSent
+		p.SimpleLoginAlias, p.SimpleLoginOriginalFrom = h.SimpleLoginAlias, h.SimpleLoginOriginalFrom
 	}
 	if p.Date.IsZero() {
 		p.Date = c.Date

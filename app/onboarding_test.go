@@ -359,6 +359,7 @@ func TestOnboardingOAuthCheckFailureGoesBack(t *testing.T) {
 	fo := &fakeOAuth{flows: map[string]chan flowResult{}}
 	h.app.oauth = fo
 	h.click("Outlook / Hotmail")
+	h.click("在浏览器中登录")
 	h.until("OpenURL of the sign-in page", func() bool {
 		return slices.Contains(h.plat.Calls(), "OpenURL https://login.example/authorize?n=1")
 	})
@@ -473,6 +474,7 @@ func TestOnboardingOAuth(t *testing.T) {
 	h.app.openAddAccount()
 	h.see("添加账户")
 	h.click("Outlook / Hotmail")
+	h.click("在浏览器中登录")
 	h.see("已在浏览器中打开登录页")
 	h.until("OpenURL of the sign-in page", func() bool {
 		return slices.Contains(h.plat.Calls(), "OpenURL https://login.example/authorize?n=1")
@@ -482,6 +484,7 @@ func TestOnboardingOAuth(t *testing.T) {
 	h.until("Cancel f1", func() bool { return slices.Equal(fo.Canceled(), []string{"f1"}) })
 
 	h.click("Outlook / Hotmail")
+	h.click("在浏览器中登录")
 	h.until("OpenURL of the second flow", func() bool {
 		return slices.Contains(h.plat.Calls(), "OpenURL https://login.example/authorize?n=2")
 	})

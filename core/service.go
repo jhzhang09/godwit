@@ -236,6 +236,7 @@ type Service struct {
 	hookWakes         map[chan struct{}]struct{} // each running dispatcher's wake-up
 	labelsMu          sync.Mutex                 // label writes: a name is checked and saved under it
 	sigMu             sync.Mutex                 // signature writes (read, images stored, HTML saved, unused images cleaned), and a draft taking a signature; before editMu
+	identityMu        sync.Mutex                 // identity writes: the uniqueness check and the write
 	labelWake         chan struct{}              // wakes the label classifier
 	summaryWake       chan struct{}              // wakes 收到就总结's summarizer
 	securityMu        sync.Mutex                 // scan admission and progress scope
@@ -286,6 +287,8 @@ type Service struct {
 	abTimerActive    bool                    // true once the background address-book loop armed a timer
 	abWake           chan struct{}           // wakes the background address-book sync loop
 	addressBooksHook func(context.Context)   // optional instance callback invoked on AddressBooksChanged
+
+	sl simpleLoginState // the SimpleLogin integration (simplelogin.go)
 
 	closeOnce sync.Once
 	closeErr  error
@@ -499,6 +502,7 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	perftrace.Mark("core.start_workers")
 	s.startAddressBookSync()
 	perftrace.Mark("core.address_books")
+	s.startSimpleLogin()
 	if err := s.ledger.recover(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -887,8 +891,12 @@ func (s *Service) dialAccount(ctx context.Context, accountID int64) (recv backen
 			if reply := conn.RefusalReply(err); reply != "" { // why, for an error report; the error drops it
 				slog.Info("the server refused the login", "account", accountID, "host", acc.Receiving.Host, "reply", reply)
 			}
+			// Only while the account still receives as dialed: one that moved to
+			// Graph meanwhile (SwitchToGraph) is not refused by its old server.
 			err = errors.Join(err, s.ifCurrent(accountID, ver, func() error {
-				return s.setStatus(ctx, accountID, "reauth_required", "auth_rejected")
+				_, err := s.execAccount(ctx, accountID, `UPDATE accounts SET status = 'reauth_required', status_detail = 'auth_rejected'
+					WHERE id = ? AND recv_protocol = ? AND (status IS NOT 'reauth_required' OR status_detail IS NOT 'auth_rejected')`, accountID, acc.Receiving.Protocol)
+				return err
 			}))
 		}
 		return nil, nil, err
@@ -897,7 +905,7 @@ func (s *Service) dialAccount(ctx context.Context, accountID int64) (recv backen
 		// Each sign-in describes the same server: rewrite the row only when
 		// that changed, not once per worker round.
 		f := encodeFeatures(d)
-		_, err := s.execAccount(ctx, accountID, "UPDATE accounts SET features = ? WHERE id = ? AND features IS NOT ?", f, accountID, f)
+		_, err := s.execAccount(ctx, accountID, "UPDATE accounts SET features = ? WHERE id = ? AND recv_protocol = ? AND features IS NOT ?", f, accountID, acc.Receiving.Protocol, f)
 		return err
 	}); err != nil {
 		recv.Close()
@@ -1188,6 +1196,12 @@ func (s *Service) ListFolders(ctx context.Context, accountID int64) ([]Folder, e
 		cnt := byFolder[id]
 		out = append(out, Folder{ID: id, AccountID: store.Int(r[1]), Name: store.Str(r[2]),
 			Role: cmp.Or(roles[id], det), Delim: store.Str(r[5]), Unread: cnt.unread, Total: cnt.total})
+	}
+	if err := s.hideMailboxUnread(ctx, accountID, out); err != nil { // an only identity's mail counts on its row
+		return nil, err
+	}
+	if err := s.hideListMailFromSent(ctx, accountID, out); err != nil { // as Sent lists it (ADR 0052)
+		return nil, err
 	}
 	return out, nil
 }

@@ -49,7 +49,9 @@ func importMessage(ctx context.Context, db *store.DB, a *account, f *folder, m b
 	verifyDKIM := mail.NeedsDKIMVerification(p.From, p.AuthenticationResults, p.DKIMSigned)
 	var secScanned any = nil
 
-	if f.role == "sent" || f.role == "drafts" {
+	// The user's own mail is not checked; a list's mail sent through their
+	// address, which Gmail files in Sent too (ADR 0052), is.
+	if f.role == "sent" && !listMail(a.selves, p.From, p.ReplyTo, p.ListID) || f.role == "drafts" {
 		secStatus = "neutral"
 		secReason = "unverified"
 		secScanned = time.Now().Unix()
@@ -106,6 +108,9 @@ func importMessage(ctx context.Context, db *store.DB, a *account, f *folder, m b
 		})
 	}
 	stmts = append(stmts, threadTail(a.id, f.id, ref, ids)...)
+	if p.SimpleLoginAlias != "" {
+		stmts = append(stmts, simpleLoginMail(f.id, ref, p))
+	}
 	verdict := ""
 	if _, final := secScanned.(int64); final {
 		verdict = secStatus
@@ -136,8 +141,12 @@ func importMessage(ctx context.Context, db *store.DB, a *account, f *folder, m b
 }
 
 // ownMail is the condition on messages (unaliased) that the message shows in
-// Sent or Drafts: the user's own, not received mail.
-const ownMail = "EXISTS (SELECT 1 FROM message_locations l JOIN folders f ON f.id = l.folder_id WHERE l.message_id = messages.id AND l.shown AND f.role IN ('sent', 'drafts'))"
+// Drafts, or in Sent and no inbox: the user's own, not received mail. Mail
+// in Sent and an inbox may be a list's sent through the user's address
+// (ADR 0052): the scanner decides it, as core's securityEligible says.
+const ownMail = "(EXISTS (SELECT 1 FROM message_locations l JOIN folders f ON f.id = l.folder_id WHERE l.message_id = messages.id AND l.shown AND f.role = 'drafts')" +
+	" OR EXISTS (SELECT 1 FROM message_locations l JOIN folders f ON f.id = l.folder_id WHERE l.message_id = messages.id AND l.shown AND f.role = 'sent')" +
+	" AND NOT EXISTS (SELECT 1 FROM message_locations l JOIN folders f ON f.id = l.folder_id WHERE l.message_id = messages.id AND l.shown AND f.role = 'inbox'))"
 
 // logArrivals publishes imports only after a complete folder round, and clears
 // their durable markers in the same transaction. A stopped round leaves them

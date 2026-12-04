@@ -86,6 +86,10 @@ func covers(d Delta, e events.Event) bool {
 		return account(e.AccountID) && mail(e.AccountID)
 	case events.FoldersChanged:
 		return mail(e.AccountID) && d.AllThreads
+	case events.IdentitiesChanged:
+		return account(e.AccountID) && d.AllThreads
+	case events.SimpleLoginChanged:
+		return d.AllMail && d.AllThreads
 	case events.SettingsChanged:
 		return d.Settings && d.SenderLists
 	case events.SignaturesChanged:

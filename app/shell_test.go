@@ -15,6 +15,7 @@ import (
 	"github.com/godwit-email/godwit/backend"
 	"github.com/godwit-email/godwit/core"
 	"github.com/godwit-email/godwit/core/ai"
+	"github.com/godwit-email/godwit/core/auth"
 	"github.com/godwit-email/godwit/core/coretest"
 	"github.com/godwit-email/godwit/core/events"
 	"github.com/godwit-email/godwit/internal/i18n"
@@ -382,6 +383,11 @@ func TestOAuthRefusedStatus(t *testing.T) {
 	if got := h.app.syncHealth(acc).status; got != "需要重新登录" {
 		t.Fatalf("sending refused: %q", got)
 	}
+	acc.SendRefused, acc.Receiving.Protocol = false, auth.Graph // Graph refuses a grant without Mail.ReadWrite: signing in again asks for it
+	if got := h.app.syncHealth(acc).status; got != "需要重新登录" {
+		t.Fatalf("graph refused: %q", got)
+	}
+	acc.Receiving.Protocol = auth.IMAP
 	acc.SendRefused, acc.StatusDetail = false, "token_revoked"
 	if got := h.app.syncHealth(acc).status; got != "需要重新登录" {
 		t.Fatalf("revoked: %q", got)

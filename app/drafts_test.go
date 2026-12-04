@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/godwit-email/godwit/core"
+	"github.com/godwit-email/godwit/core/events"
 	"github.com/godwit-email/godwit/internal/i18n"
 )
 
@@ -380,5 +381,20 @@ func TestDraftPaneSendRechecksAtClick(t *testing.T) {
 	h.see("编辑中") // the refused click refreshed the pane
 	if _, err := h.env.Svc.GetDraft(context.Background(), ds[0].ID); err != nil {
 		t.Fatal("sent while a compose window has it")
+	}
+}
+
+// A draft Wit changed (edit_draft's drafts.changed, with the draft) reaches
+// the compose window open on it; another drafts.changed tells none.
+func TestDraftChangedReachesItsWindow(t *testing.T) {
+	h := newHarness(t)
+	h.env.Svc.Publish(events.Event{Type: events.DraftsChanged})
+	h.env.Svc.Publish(events.Event{Type: events.DraftsChanged, DraftID: 42})
+	// the bus keeps its order: once 42 is told, the one before it was handled
+	h.until("the platform told", func() bool { return slices.Contains(h.plat.Calls(), "DraftChanged 42") })
+	for _, c := range h.plat.Calls() {
+		if strings.HasPrefix(c, "DraftChanged") && c != "DraftChanged 42" {
+			t.Errorf("told %q for a drafts.changed naming no draft", c)
+		}
 	}
 }

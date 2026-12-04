@@ -1043,6 +1043,92 @@ var Migrations = [][]string{{
 	// database with no mail has nothing to compress.
 	`INSERT INTO meta(key, value) SELECT 'bodies_zstd', CASE WHEN EXISTS (SELECT 1 FROM message_bodies) OR EXISTS (SELECT 1 FROM messages) THEN 'pending' ELSE 'done' END`,
 	`INSERT INTO meta(key, value) SELECT 'bodies_zstd_end', COALESCE(max(message_id), 0) FROM message_bodies`,
+}, {
+	// 发件身份 (ADR 0047): the other names and addresses an account sends as
+	// (a Gmail send-as address, a shared mailbox, a second name on the same
+	// address). signature_id NULL writes with the account's signature;
+	// is_default marks the one new mail starts from, none the account's own.
+	// A draft's identity_id NULL sends as the account itself.
+	`CREATE TABLE identities (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+		name TEXT NOT NULL DEFAULT '',
+		email TEXT NOT NULL,
+		reply_to TEXT NOT NULL DEFAULT '',
+		signature_id INTEGER REFERENCES signatures(id) ON DELETE SET NULL,
+		is_default INTEGER NOT NULL DEFAULT 0,
+		UNIQUE(account_id, email, name))`,
+	`ALTER TABLE drafts ADD COLUMN identity_id INTEGER REFERENCES identities(id) ON DELETE SET NULL`,
+}, {
+	// An identity shown as a mailbox (ADR 0052): 'off', 'also' (a row of its
+	// own besides the inbox) or 'only' (its mail leaves the inbox).
+	`ALTER TABLE identities ADD COLUMN mailbox TEXT NOT NULL DEFAULT 'off'`,
+	// The Cc address a draft's From choice added for an identity shown as a
+	// mailbox ('' none), so switching From takes out only that one.
+	`ALTER TABLE drafts ADD COLUMN group_cc TEXT NOT NULL DEFAULT ''`,
+}, {
+	// The SimpleLogin integration (ADR 0053). simplelogin_mailboxes and
+	// simplelogin_aliases cache the user's mailboxes and aliases by
+	// SimpleLogin's own ids, replaced at each refresh; an alias's mailboxes
+	// are a JSON array of {"ID","Email"}, and reverse_domain is the domain of
+	// the reverse alias in its latest activity ('' none): the domains mail
+	// from a reverse alias of the user's comes from. last_reply_at is when
+	// SimpleLogin last reported a reply through it (Unix seconds; 0 none).
+	`CREATE TABLE simplelogin_mailboxes (
+		id INTEGER PRIMARY KEY,
+		email TEXT NOT NULL,
+		is_default INTEGER NOT NULL DEFAULT 0,
+		verified INTEGER NOT NULL DEFAULT 0)`,
+	`CREATE TABLE simplelogin_aliases (
+		id INTEGER PRIMARY KEY,
+		email TEXT NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
+		note TEXT NOT NULL DEFAULT '',
+		enabled INTEGER NOT NULL DEFAULT 1,
+		pinned INTEGER NOT NULL DEFAULT 0,
+		mailboxes TEXT NOT NULL DEFAULT '[]',
+		created_at INTEGER NOT NULL DEFAULT 0,
+		forwards INTEGER NOT NULL DEFAULT 0,
+		replies INTEGER NOT NULL DEFAULT 0,
+		blocks INTEGER NOT NULL DEFAULT 0,
+		reverse_domain TEXT NOT NULL DEFAULT '',
+		last_reply_at INTEGER NOT NULL DEFAULT 0)`,
+	`CREATE INDEX simplelogin_aliases_email ON simplelogin_aliases(email)`,
+	// The contacts Godwit made or looked up for an alias, by the contact's
+	// address (lower case): mail from the alias to contact goes to
+	// reverse_alias_address.
+	`CREATE TABLE simplelogin_contacts (
+		alias_id INTEGER NOT NULL,
+		contact TEXT NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
+		reverse_alias TEXT NOT NULL,
+		reverse_alias_address TEXT NOT NULL,
+		PRIMARY KEY(alias_id, contact))`,
+	// Mail SimpleLogin forwarded, by its headers (or, for mail synced before
+	// they were fetched, by its From and To), whether or not the integration
+	// is on: the alias it was sent to (lower case), the sender SimpleLogin
+	// claims ('' unknown) and the reverse alias it came from. auth_failed:
+	// the receiver's authentication failed for its From, so SimpleLogin did
+	// not send it; kept here, as the message's security verdict is the
+	// user's to change.
+	`CREATE TABLE simplelogin_mail (
+		message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+		alias TEXT NOT NULL,
+		sender_name TEXT NOT NULL DEFAULT '',
+		sender_email TEXT NOT NULL DEFAULT '',
+		reverse_alias TEXT NOT NULL DEFAULT '',
+		auth_failed INTEGER NOT NULL DEFAULT 0)`,
+	`CREATE INDEX simplelogin_mail_alias ON simplelogin_mail(alias)`,
+	`CREATE INDEX simplelogin_mail_reverse ON simplelogin_mail(reverse_alias)`,
+	// A draft sent from an alias (its address, lower case): it leaves from
+	// the account's own address, a mailbox of the alias, to the recipients'
+	// reverse aliases.
+	`CREATE TABLE simplelogin_drafts (
+		draft_id INTEGER PRIMARY KEY REFERENCES drafts(id) ON DELETE CASCADE,
+		alias TEXT NOT NULL)`,
+	// When an alias last sent through Godwit, kept across refreshes: the
+	// From menu lists the aliases used last.
+	`CREATE TABLE simplelogin_sent (alias TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 }}
 
 // HistoryRowsVersion is the schema version that keeps a conversation's

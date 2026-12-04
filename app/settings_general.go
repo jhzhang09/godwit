@@ -388,7 +388,6 @@ func (p *settingsPage) labsView(c *ui.Context) {
 		kit.FieldWith(c, kit.FieldOpts{Horizontal: true, Switch: &st.ExperimentalJMAP}, i18n.T("settings.experimental_jmap"), i18n.T("settings.experimental_jmap.help"), "", nil)
 		kit.FieldWith(c, kit.FieldOpts{Horizontal: true, Switch: &st.ExperimentalEWS}, i18n.T("settings.experimental_ews"), i18n.T("settings.experimental_ews.help"), "", nil)
 		kit.FieldWith(c, kit.FieldOpts{Horizontal: true, Switch: &st.ExperimentalPOP3}, i18n.T("settings.experimental_pop3"), i18n.T("settings.experimental_pop3.help"), "", nil)
-		kit.FieldWith(c, kit.FieldOpts{Horizontal: true, Switch: &st.ExperimentalGraph}, i18n.T("settings.experimental_graph"), i18n.T("settings.experimental_graph.help"), "", nil)
 		kit.FieldWith(c, kit.FieldOpts{Horizontal: true, Switch: &st.ExperimentalGmailAPI}, i18n.T("settings.experimental_gmailapi"), i18n.T("settings.experimental_gmailapi.help"), "", nil)
 	})
 }

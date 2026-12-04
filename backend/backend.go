@@ -249,6 +249,17 @@ type Local interface {
 	Lost(ctx context.Context) ([]string, error)
 }
 
+// Adopter is a Local whose stored messages may lack a ServerID they have on
+// the server: an account moved from a backend without a stable identity (an
+// Outlook account from IMAP to Microsoft Graph) keeps its mail, shown where it
+// was. A backend that lists Message-IDs calls Adopt before KnownIDs, which then
+// knows the adopted ones.
+type Adopter interface {
+	// Adopt gives such a message shown in folder the ServerID of ids
+	// (ServerID → Message-ID, without angle brackets) whose Message-ID it has.
+	Adopt(ctx context.Context, folder FolderRef, ids map[string]string) error
+}
+
 // SyncRequest is one sync round's input.
 type SyncRequest struct {
 	Account Cursor                    // the account's cursor, "" at first

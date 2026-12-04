@@ -62,12 +62,21 @@ type replyFact struct {
 	mine       bool   // it is the user's (mailPeople.mine)
 	elsewhere  bool   // it is archived on another device: in archive, not inbox
 	answered   bool
-	engagedOwn bool  // a message of the conversation is the user's
-	addrs      bool  // directByAddrs holds but for the impersonal-sender part
-	impersonal bool  // From or Reply-To is a role's or a mailing service's
-	settled    int64 // the newest date of its mail that settles (mailPeople.settles), 0: none
-	bulk       uint8 // listHeaders say a list or a machine sent it (bulkHeaders), memo
-	mass       uint8 // its body has massMailWords, memo
+	engagedOwn bool   // a message of the conversation is the user's
+	addrs      bool   // directByAddrs holds but for the impersonal-sender part
+	impersonal bool   // From or Reply-To is a role's or a mailing service's
+	settled    int64  // the newest date of its mail that settles (mailPeople.settles), 0: none
+	bulk       uint8  // listHeaders say a list or a machine sent it (bulkHeaders), memo
+	machine    bool   // read with bulk: a machine sent it (machineHeaders)
+	listID     string // read with bulk: its List-ID, for mailPeople.ownList at eval
+	mass       uint8  // its body has massMailWords, memo
+}
+
+// isBulk is bulkHeaders of the newest mail as read, but for the user's own
+// group (ADR 0052), which mailPeople says at each call: its list headers say
+// nothing.
+func (f *replyFact) isBulk(p mailPeople) bool {
+	return f.bulk == memoYes && (f.machine || !p.ownList(f.listID))
 }
 
 // newReplyFact is the fact of a conversation with msgs and threads.last_date
@@ -90,11 +99,18 @@ func newReplyFact(msgs map[string]*logicalMail, last int64, p mailPeople) *reply
 	}
 	isOwn := func(a string) bool { return p.own[ownKey(a)] }
 	m := newest
+	senders, fromKey := []string{m.from, m.replyTo}, gomail.AddrKey(m.from)
+	if _, rewritten := p.fromSelf(m.from, m.replyTo, m.listID); rewritten {
+		// From is the user's address the list wrote in (ADR 0052): the
+		// sender is the Reply-To, and the user writing to their own group
+		// says nothing of them.
+		senders, fromKey = []string{m.replyTo}, ""
+	}
 	addrs := !(len(m.to) == 0 && len(m.cc) > 0 || len(m.to) > 0 && !slices.ContainsFunc(m.to, isOwn)) &&
-		!automatedSender(m.from) && !automatedSender(m.replyTo)
-	return &replyFact{last: last, newest: m.id, date: m.date, mid: m.mid, fromKey: gomail.AddrKey(m.from), replyToKey: gomail.AddrKey(m.replyTo),
+		!slices.ContainsFunc(senders, automatedSender)
+	return &replyFact{last: last, newest: m.id, date: m.date, mid: m.mid, fromKey: fromKey, replyToKey: gomail.AddrKey(m.replyTo),
 		mine: p.mine(m), elsewhere: m.in("archive") && !m.in("inbox"), answered: m.answered, engagedOwn: engaged, addrs: addrs,
-		impersonal: impersonalSender(m.from) || impersonalSender(m.replyTo), settled: settledAt}
+		impersonal: slices.ContainsFunc(senders, impersonalSender), settled: settledAt}
 }
 
 // engaged is whether the user took part in the conversation, or has written
@@ -197,7 +213,7 @@ func (s *Service) evalReplyFacts(ctx context.Context, now int64, people mailPeop
 		st, ok, decided := c.f.decided(mark, replied)
 		if !decided {
 			// directMail: unread headers are a row gone since; it reads as no headers.
-			ok = c.f.byAddrs(c.engaged) && c.f.bulk != memoYes
+			ok = c.f.byAddrs(c.engaged) && !c.f.isBulk(people)
 			st = replyStatus{}
 			if ok {
 				st = replyStatus{Kind: ReplyStatusUnreplied, NewReply: mark.has}
@@ -211,7 +227,9 @@ func (s *Service) evalReplyFacts(ctx context.Context, now int64, people mailPeop
 			st.Settled = max(st.Settled, mark.date)
 		}
 		out[c.tid] = st
-		if st.Kind == ReplyStatusUnreplied && !c.engaged {
+		// Mail through the user's own group carries its footer's
+		// "unsubscribe": it is no mass mail for that (ADR 0052).
+		if st.Kind == ReplyStatusUnreplied && !c.engaged && !people.ownList(c.f.listID) {
 			strangers[c.tid] = c.f
 		}
 	}
@@ -244,7 +262,7 @@ func (s *Service) readBulkHeaders(ctx context.Context, facts []*replyFact) error
 		if !read[msgs[i].id] {
 			continue // gone: no headers now, read again next time
 		}
-		f.bulk = memoNo
+		f.bulk, f.machine, f.listID = memoNo, machineHeaders(msgs[i]), msgs[i].listID
 		if bulkHeaders(msgs[i]) {
 			f.bulk = memoYes
 		}
@@ -313,7 +331,8 @@ type replyCache struct {
 
 // replyChanges is what the journal's entries after since say about the mail
 // 回复状态 reads: the conversations to read again, or full when it cannot
-// name them. Label and view events (labels.changed) change nothing it reads.
+// name them. Label and view events (labels.changed) and SimpleLogin's
+// (simplelogin.changed) change nothing it reads.
 // Account and sync-round entries name no mail: the user's
 // addresses and the folders are read on each call.
 func (j *journal) replyChanges(since uint64) (gen uint64, threads []int64, full bool) {
@@ -331,7 +350,7 @@ func (j *journal) replyChanges(since uint64) (gen uint64, threads []int64, full 
 		switch {
 		case e.topics&tReset != 0:
 			return j.gen, nil, true
-		case e.topics&tLabels != 0:
+		case e.topics&(tLabels|tSimpleLogin) != 0:
 			continue
 		case e.topics&tAllThreads != 0:
 			return j.gen, nil, true
@@ -377,6 +396,9 @@ func (s *Service) cachedReplyStatuses(ctx context.Context, now int64, in []int64
 		return nil, nil, mailPeople{}, false, false, err
 	}
 	people = sent.with(own)
+	if people.groups, err = s.ownGroups(ctx); err != nil { // applied at eval: no new facts
+		return nil, nil, mailPeople{}, false, false, err
+	}
 	full = full || !maps.Equal(people.own, c.own) // the facts hold what is the user's
 	if full && !allowFull {
 		return nil, roles, people, false, false, nil
@@ -454,7 +476,7 @@ func (s *Service) goneThreads(ctx context.Context, tids []int64) ([]int64, error
 func carryMemo(facts, old map[int64]*replyFact) {
 	for tid, f := range facts {
 		if o := old[tid]; o != nil && o.newest == f.newest {
-			f.bulk, f.mass = o.bulk, o.mass
+			f.bulk, f.machine, f.listID, f.mass = o.bulk, o.machine, o.listID, o.mass
 		}
 	}
 }

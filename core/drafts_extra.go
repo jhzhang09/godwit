@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/godwit-email/godwit/core/mail"
 	"github.com/godwit-email/godwit/core/store"
 )
@@ -48,10 +49,50 @@ func (s *Service) stopDraftRuns(ctx context.Context, draftID int64) (release fun
 	})
 }
 
-// SetDraftAccount moves the draft to accountID: the body's signature becomes
-// that account's, attachments and the reply's source stay, and the revision
-// grows by one. revision must be the stored one (ErrStaleDraft).
+// SetDraftAccount moves the draft to accountID: it is sent as the
+// account's default 发件身份 (none: its own address), the body's signature
+// becomes that identity's or the account's, attachments and the reply's
+// source stay, and the revision grows by one. revision must be the stored
+// one (ErrStaleDraft).
 func (s *Service) SetDraftAccount(ctx context.Context, id, accountID, revision int64) (Draft, error) {
+	def, err := s.defaultIdentity(ctx, accountID)
+	if err != nil {
+		return Draft{}, err
+	}
+	var identityID int64
+	if def != nil {
+		identityID = def.ID
+	}
+	return s.setDraftFrom(ctx, id, accountID, identityID, revision)
+}
+
+// SetDraftFrom sends the draft from accountID as its identity identityID
+// (0: as the account's own address; ErrIdentityNotFound if it is not one
+// of the account's), as the compose window's From menu picks it (ADR
+// 0047). The body's signature becomes the identity's, or the account's
+// when the identity has none. The identity's Reply-To replaces the draft's
+// when the draft had none or the previous identity's; one the user typed
+// stays. On a reply, an identity shown as a mailbox puts its address in Cc,
+// and the previous one's leaves it (ADR 0052). Attachments and the reply's
+// source stay, and the revision grows by one. revision must be the stored
+// one (ErrStaleDraft).
+func (s *Service) SetDraftFrom(ctx context.Context, id, accountID, identityID, revision int64) (Draft, error) {
+	if err := s.auditMCPDraft(ctx, "SetDraftFrom", id, s.draftMoveFound(ctx), id, accountID, identityID, identityID); err != nil {
+		return Draft{}, err
+	}
+	return s.setDraftFrom(ctx, id, accountID, identityID, revision)
+}
+
+// draftMoveFound finds draft ? and account ? in the scope, and the
+// account's identity ? (0: none) too.
+func (s *Service) draftMoveFound(ctx context.Context) string {
+	sc := s.accessScope(ctx)
+	return "SELECT 1 FROM drafts d, accounts a WHERE d.id = ? AND a.id = ? AND " + sc.drafts("d") + " AND " + sc.accounts("a.id") +
+		" AND (? = 0 OR EXISTS (SELECT 1 FROM identities i WHERE i.id = ? AND i.account_id = a.id))"
+}
+
+// setDraftFrom is SetDraftFrom, unaudited.
+func (s *Service) setDraftFrom(ctx context.Context, id, accountID, identityID, revision int64) (Draft, error) {
 	s.sigMu.Lock() // the signature read stays the one stored, its images with it (NewDraft)
 	defer s.sigMu.Unlock()
 	acc, err := s.account(ctx, accountID)
@@ -64,13 +105,25 @@ func (s *Service) SetDraftAccount(ctx context.Context, id, accountID, revision i
 	if acc.ReceiveOnly {
 		return Draft{}, ErrReceiveOnly
 	}
-	return s.resign(ctx, id, revision, accountID, acc.Signature)
+	var to *Identity
+	if identityID != 0 {
+		i, err := s.identity(ctx, identityID, accountID)
+		if err != nil {
+			return Draft{}, err
+		}
+		to = &i
+	}
+	sig, err := s.signatureOf(ctx, acc, to)
+	if err != nil {
+		return Draft{}, err
+	}
+	return s.resign(ctx, id, revision, sig, &draftSender{accountID: accountID, identity: to})
 }
 
 // SetDraftSignature puts signature signatureID in the body in place of the
 // one it has, whatever the account sends it: 0 leaves the draft without one.
-// The account and the rest stay, and the revision grows by one. revision must
-// be the stored one (ErrStaleDraft).
+// The account, its 发件身份 and the rest stay, and the revision grows by one.
+// revision must be the stored one (ErrStaleDraft).
 func (s *Service) SetDraftSignature(ctx context.Context, id, signatureID, revision int64) (Draft, error) {
 	s.sigMu.Lock() // the signature read stays the one stored, its images with it (NewDraft)
 	defer s.sigMu.Unlock()
@@ -81,12 +134,21 @@ func (s *Service) SetDraftSignature(ctx context.Context, id, signatureID, revisi
 			return Draft{}, err
 		}
 	}
-	return s.resign(ctx, id, revision, 0, sig.HTML)
+	return s.resign(ctx, id, revision, sig.HTML, nil)
+}
+
+// draftSender is the account a draft moves to and the 发件身份 it sends as
+// there (nil: the account's own address).
+type draftSender struct {
+	accountID int64
+	identity  *Identity
 }
 
 // resign stores draft id at revision signed with sig (as stored, "" for none)
-// and, if accountID is not 0, moved to that account. The caller holds sigMu.
-func (s *Service) resign(ctx context.Context, id, revision, accountID int64, sig string) (Draft, error) {
+// and, if from is not nil, sent from there: the identity's Reply-To replaces
+// the draft's when the draft had none or the previous identity's. The caller
+// holds sigMu.
+func (s *Service) resign(ctx context.Context, id, revision int64, sig string, from *draftSender) (Draft, error) {
 	s.editMu.Lock()
 	defer s.editMu.Unlock()
 	d, err := s.GetDraft(ctx, id)
@@ -111,18 +173,70 @@ func (s *Service) resign(ctx context.Context, id, revision, accountID int64, sig
 	if err != nil {
 		return Draft{}, err
 	}
-	body := mail.SanitizeDraft(withSignature(d.HTML, Account{Signature: sig}, cids, st.SignatureDelimiter), allowed)
-	r, err := s.db.Execute(ctx, `UPDATE drafts SET account_id = COALESCE(NULLIF(?, 0), account_id), body_html = ?, updated_at = ?,
+	body := mail.SanitizeDraft(withSignature(d.HTML, sig, cids, st.SignatureDelimiter), allowed)
+	q, args := `UPDATE drafts SET body_html = ?, updated_at = ?,
 		revision = revision + 1, from_program = MAX(from_program, ?) WHERE id = ? AND revision = ?`,
-		accountID, body, time.Now().Unix(), fromProgram(ctx), id, revision)
+		[]any{body, time.Now().Unix(), fromProgram(ctx), id, revision}
+	if from != nil {
+		replyTo, identityID := d.ReplyTo, int64(0)
+		if was := s.identityReplyTo(ctx, d.IdentityID); replyTo == "" || mail.AddrKey(replyTo) == mail.AddrKey(was) {
+			replyTo = ""
+			if from.identity != nil {
+				replyTo = from.identity.ReplyTo
+			}
+		}
+		if from.identity != nil {
+			identityID = from.identity.ID
+		}
+		// A reply keeps the group of an identity shown as a mailbox in Cc
+		// (ADR 0052): the address the last From choice added goes, the new one's comes.
+		cc := d.Cc
+		auto, err := s.draftGroupCc(ctx, id)
+		if err != nil {
+			return Draft{}, err
+		}
+		if isReply(d.Mode) {
+			cc, auto = switchGroupCc(d.To, d.Cc, auto, from.identity)
+		}
+		q = `UPDATE drafts SET account_id = ?, identity_id = ?, reply_to = ?, cc_addrs = ?, group_cc = ?, body_html = ?, updated_at = ?,
+		revision = revision + 1, from_program = MAX(from_program, ?) WHERE id = ? AND revision = ?`
+		args = append([]any{from.accountID, nullID(identityID), replyTo, encodeList(cc), auto}, args...)
+	}
+	stmts := []sqlite.Statement{{SQL: q, Args: args}}
+	if from != nil { // a From picked here is not a SimpleLogin alias (ADR 0053); a signature change keeps it
+		stmts = append(stmts, sqlite.Statement{SQL: "DELETE FROM simplelogin_drafts WHERE draft_id = ? AND EXISTS (SELECT 1 FROM drafts WHERE id = ? AND revision = ?)",
+			Args: []any{id, id, revision + 1}})
+	}
+	res, err := s.db.Transaction(ctx, stmts)
 	if err != nil {
 		return Draft{}, err
 	}
-	if r.Changes == 0 {
+	if res[0].Changes == 0 {
 		return Draft{}, fmt.Errorf("draft %d changed or was deleted meanwhile", id)
 	}
 	s.programChanged(ctx, nil)
 	return s.GetDraft(ctx, id)
+}
+
+// draftGroupCc is the Cc address a From choice added to draft id (drafts.group_cc), "" for none.
+func (s *Service) draftGroupCc(ctx context.Context, id int64) (string, error) {
+	rows, err := s.db.Query(ctx, "SELECT group_cc FROM drafts WHERE id = ?", id)
+	if err != nil || len(rows.Values) == 0 {
+		return "", err
+	}
+	return store.Str(rows.Values[0][0]), nil
+}
+
+// identityReplyTo is identity id's Reply-To, "" for none or no identity.
+func (s *Service) identityReplyTo(ctx context.Context, id int64) string {
+	if id == 0 {
+		return ""
+	}
+	i, err := s.identity(ctx, id, 0)
+	if err != nil {
+		return ""
+	}
+	return i.ReplyTo
 }
 
 // SendRevision is Send for exactly that revision of the draft: if the stored

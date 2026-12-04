@@ -90,9 +90,6 @@ var ErrEWSOff = errors.New("EWS is experimental: turn it on in settings to add a
 // hides POP3 while the setting is off, so only a program can meet it.
 var errPOP3Off = errors.New("POP3 is experimental: turn it on in settings to add a POP3 account")
 
-// ErrGraphOff refuses to add a Microsoft Graph account while Settings.ExperimentalGraph is off.
-var ErrGraphOff = errors.New("Microsoft Graph is experimental: turn it on in settings to add an Outlook (Graph) account")
-
 var errGmailAPIOff = errors.New("Gmail API is experimental: turn it on in settings to add a Gmail API account")
 
 var errGmailAPINeedsOwnClient = errors.New("Gmail API requires your own Google Cloud OAuth client")
@@ -1009,19 +1006,10 @@ func (s *Service) UpdateAccount(ctx context.Context, id int64, p AccountPatch) (
 	moved := p.Servers != nil && (p.Servers.Receiving.Host != acc.Receiving.Host || p.Servers.Receiving.Port != acc.Receiving.Port ||
 		p.Servers.Receiving.Path != acc.Receiving.Path || serverInput(acc.Email, *p.Servers).username() != acc.Username)
 	if moved {
-		// Another mailbox: its server locations are not the old one's even where
-		// they read the same. They and the cursors are forgotten, as a
-		// FolderReset of every folder would, so downloads find no location,
-		// queued changes are conflicts and the next round syncs every folder
-		// from the start: a message it finds by identity (Gmail, JMAP) keeps
-		// its row, the rest is gone at the round's end.
-		stmts = append(stmts,
-			mailsync.ConflictAll(id, "the account moved to another server, so a change queued for the old one was not applied"),
-			sqlite.Statement{SQL: "UPDATE accounts SET cursor = NULL WHERE id = ?", Args: []any{id}},
-			sqlite.Statement{SQL: "UPDATE folders SET cursor = NULL, synced = 0, filled_since = NULL WHERE account_id = ?", Args: []any{id}},
-			// An inbox-only account (POP3) keeps its mail where it shows: it may exist nowhere else.
-			sqlite.Statement{SQL: "UPDATE message_locations SET server_ref = NULL WHERE message_id IN (SELECT id FROM messages WHERE account_id = ?) AND " + mailsync.InboxOnly, Args: []any{id, id}},
-			sqlite.Statement{SQL: "DELETE FROM message_locations WHERE message_id IN (SELECT id FROM messages WHERE account_id = ?) AND (server_ref IS NOT NULL OR shown = 0 OR NOT " + mailsync.InboxOnly + ")", Args: []any{id, id}})
+		// Another mailbox: a message it finds by identity (Gmail, JMAP) keeps
+		// its row, the rest is gone at the round's end. An inbox-only account
+		// (POP3) keeps its mail where it shows: it may exist nowhere else.
+		stmts = append(stmts, forgetServer(id, "the account moved to another server, so a change queued for the old one was not applied", "shown AND "+mailsync.InboxOnly, id)...)
 		unlock, err := s.lockAccount(ctx, id) // no sync or download is using the old locations meanwhile
 		if err != nil {
 			return Account{}, err
@@ -1070,6 +1058,21 @@ func (s *Service) UpdateAccount(ctx context.Context, id int64, p AccountPatch) (
 		s.bus.Publish(events.Event{Type: events.SignaturesChanged})
 	}
 	return s.account(ctx, id)
+}
+
+// forgetServer forgets the account's server locations and cursors, as a
+// FolderReset of every folder would: downloads find no location, queued
+// changes are conflicts (why) and the next round syncs every folder from the
+// start. The locations where keep (an SQL condition on message_locations,
+// with args) holds stay, without their server_ref; the rest go.
+func forgetServer(id int64, why, keep string, args ...any) []sqlite.Statement {
+	return []sqlite.Statement{
+		mailsync.ConflictAll(id, why),
+		{SQL: "UPDATE accounts SET cursor = NULL WHERE id = ?", Args: []any{id}},
+		{SQL: "UPDATE folders SET cursor = NULL, synced = 0, filled_since = NULL WHERE account_id = ?", Args: []any{id}},
+		{SQL: "UPDATE message_locations SET server_ref = NULL WHERE message_id IN (SELECT id FROM messages WHERE account_id = ?) AND (" + keep + ")", Args: append([]any{id}, args...)},
+		{SQL: "DELETE FROM message_locations WHERE message_id IN (SELECT id FROM messages WHERE account_id = ?) AND (server_ref IS NOT NULL OR NOT (" + keep + "))", Args: append([]any{id}, args...)},
+	}
 }
 
 // AccountIconMax is the most bytes an uploaded account icon may have.
