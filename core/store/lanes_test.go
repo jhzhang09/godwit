@@ -752,6 +752,14 @@ func TestSoftRestartYieldsToClick(t *testing.T) {
 	assert.Less(t, <-click, 100*time.Millisecond, "the click's write")
 }
 
+// doneSpy notes a call to Done, which writePause makes only to wait.
+type doneSpy struct {
+	context.Context
+	done atomic.Bool
+}
+
+func (c *doneSpy) Done() <-chan struct{} { c.done.Store(true); return c.Context.Done() }
+
 // While the WAL cannot restart, Background writes wait before they start,
 // by the WAL file's size: briefly past walSoftRestartAt, until the WAL is
 // unstuck (at most walPauseMax) past walPauseLongAt. Background reads and
@@ -796,16 +804,23 @@ func TestWritePause(t *testing.T) {
 		db.lanes.writePause(context.Background())
 		return time.Since(start)
 	}
+	// Whether it waited, not how long it took: a no-wait call ran 33 ms on a loaded Windows runner.
+	waited := func() bool {
+		ctx := &doneSpy{Context: context.Background()}
+		db.lanes.writePause(ctx)
+		return ctx.done.Load()
+	}
 	bg := context.Background()
-	assert.Less(t, pause(), 10*time.Millisecond, "not stuck")
+	assert.False(t, waited(), "not stuck")
 	db.lanes.walStuck.Store(1)
-	assert.Less(t, pause(), 10*time.Millisecond, "a small WAL")
+	assert.False(t, waited(), "a small WAL")
 	grow(walSoftRestartAt>>20 + 4)
+	assert.True(t, waited(), "past walSoftRestartAt")
 	assert.GreaterOrEqual(t, pause(), walPauseShort-5*time.Millisecond)
 	// The short pause, not the long one: one 50 ms timer ran 136 ms on a loaded Windows runner.
 	assert.Less(t, pause(), walPauseMax/2, "below walPauseLongAt: the short pause")
 	db.lanes.walStuck.Store(0)
-	assert.Less(t, pause(), 10*time.Millisecond, "unstuck")
+	assert.False(t, waited(), "unstuck")
 
 	db.lanes.walStuck.Store(1)
 	grow((walPauseLongAt-walSoftRestartAt)>>20 + 4)
@@ -826,7 +841,8 @@ func TestWritePause(t *testing.T) {
 	defer stop()
 	start := time.Now()
 	db.lanes.writePause(short)
-	assert.Less(t, time.Since(start), walPauseShort, "the pause ends with ctx")
+	// Ignoring ctx would wait walPauseMax; a 20 ms timeout ran 75 ms under parallel load.
+	assert.Less(t, time.Since(start), walPauseMax/2, "the pause ends with ctx")
 }
 
 // The idle TRUNCATE takes no connection a statement holds: while one

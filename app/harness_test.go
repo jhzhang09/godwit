@@ -259,6 +259,32 @@ func (h *harness) see(text string) {
 	h.until(fmt.Sprintf("text %q", text), func() bool { return h.tt.HasText(text) })
 }
 
+// enabled is whether the element showing label is there and not disabled:
+// a disabled button drops a click without tt.Click returning an error.
+func (h *harness) enabled(label string) bool {
+	r, ok := h.tt.Find(label)
+	if !ok {
+		return false
+	}
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	for _, a := range h.tt.AccessAll() {
+		if a.Disabled && a.Name == label && a.Bounds.Contains(cx, cy) {
+			return false
+		}
+	}
+	return true
+}
+
+// clickEnabled is click on a control that stays disabled until a read lands
+// (a dialog's confirm before what it names has loaded): it waits for it to
+// be enabled, where click would send a click the control drops. click
+// itself does not wait, so a test can click a disabled control on purpose.
+func (h *harness) clickEnabled(label string) {
+	h.t.Helper()
+	h.until(fmt.Sprintf("an enabled element %q", label), func() bool { return h.enabled(label) })
+	h.click(label)
+}
+
 // click waits for an element whose text or label is exactly label (see
 // matches a part of a text, as "m1" in "test / m1"), scrolls it into the
 // window, then clicks it.

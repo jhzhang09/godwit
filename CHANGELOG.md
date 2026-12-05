@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.44.0](https://github.com/godwit-email/godwit/compare/v1.43.0...v1.44.0) (2026-12-03)
+
+
+### Features
+
+* **accounts:** switch an Outlook IMAP account to Microsoft Graph in place ([#998](https://github.com/godwit-email/godwit/issues/998)) ([2762d00](https://github.com/godwit-email/godwit/commit/2762d0070c11cd62728313a1b4525192f4525632))
+* **app:** move between sidebar and list by arrow ([#957](https://github.com/godwit-email/godwit/issues/957)) ([7995af0](https://github.com/godwit-email/godwit/commit/7995af01dce972bc1085477cbf66369512a12680))
+* **compose:** open a draft's attachments on click ([#956](https://github.com/godwit-email/godwit/issues/956)) ([349041a](https://github.com/godwit-email/godwit/commit/349041ae81c90003f1a21131835dc4319a0dc176))
+* **compose:** send as other addresses of an account ([#958](https://github.com/godwit-email/godwit/issues/958)) ([f521661](https://github.com/godwit-email/godwit/commit/f521661cd4182611433a75093189fe91917dbc43))
+* **graph:** make Microsoft Graph Outlook's default, and retry refused IMAP logins ([#997](https://github.com/godwit-email/godwit/issues/997)) ([8eb830a](https://github.com/godwit-email/godwit/commit/8eb830a4b8a34f6d6720a9f8fc7dc47f2460a5fd))
+* **identities:** show an identity as a mailbox ([#967](https://github.com/godwit-email/godwit/issues/967)) ([676c6cf](https://github.com/godwit-email/godwit/commit/676c6cf3816c4608be8bf40b9e9b76d68a1a9303))
+* **mail:** persist collapsed nested sidebar folders ([#990](https://github.com/godwit-email/godwit/issues/990)) ([663d631](https://github.com/godwit-email/godwit/commit/663d6312c984ee68ad0bd6998bcbd47b89e325dd))
+* **reader:** open the mail in Claude or Codex ([#950](https://github.com/godwit-email/godwit/issues/950)) ([aae9bc1](https://github.com/godwit-email/godwit/commit/aae9bc14ef8d58e0051e535035dc32f3e2c51a4d))
+* **simplelogin:** send and read through aliases ([#970](https://github.com/godwit-email/godwit/issues/970)) ([d8f4432](https://github.com/godwit-email/godwit/commit/d8f4432cc2a57443cf076b71cba38358bd839ff2))
+* **wit:** edit an existing draft ([#995](https://github.com/godwit-email/godwit/issues/995)) ([1b11bc9](https://github.com/godwit-email/godwit/commit/1b11bc956afe3977d80c9d09795e8b4d1d2ddf3b))
+* **wit:** send while Wit answers or waits for approval; toasts in the corner ([#994](https://github.com/godwit-email/godwit/issues/994)) ([868d6ef](https://github.com/godwit-email/godwit/commit/868d6ef8db1dce6eb9e0ee5d8e10d8ea8b48f320))
+
+
+### Bug Fixes
+
+* **approvals:** bind edited draft args to the approval's draft ([#996](https://github.com/godwit-email/godwit/issues/996)) ([598023d](https://github.com/godwit-email/godwit/commit/598023dbfc633622f183831d3f3dda485c0287d4))
+
 ## [1.43.0](https://github.com/godwit-email/godwit/compare/v1.42.2...v1.43.0) (2026-12-02)
 
 

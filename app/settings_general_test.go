@@ -194,7 +194,7 @@ func TestSettingsSummarySegments(t *testing.T) {
 		}
 		h.click(c.level)
 		if c.mode == core.SummaryArrive { // it asks first
-			h.click(i18n.T("settings.summary.arrive.confirm"))
+			h.clickEnabled(i18n.T("settings.summary.arrive.confirm"))
 		}
 		h.until(c.level+" saved", func() bool {
 			st, err := h.env.Svc.GetSettings(context.Background())
@@ -463,7 +463,7 @@ func TestSettingsSummaryOnArrivalAsksFirst(t *testing.T) {
 	}
 
 	h.click(i18n.T("settings.summary.arrive"))
-	h.click(i18n.T("settings.summary.arrive.confirm"))
+	h.clickEnabled(i18n.T("settings.summary.arrive.confirm"))
 	h.until("saved", func() bool { return mode() == core.SummaryArrive })
 }
 
