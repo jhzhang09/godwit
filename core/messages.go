@@ -982,7 +982,7 @@ func (s *Service) targets(ctx context.Context, ids []int64) (int64, []target, er
 		args[i] = id
 	}
 	rows, err := s.db.Query(ctx, "SELECT m.id, m.account_id, m.thread_id, "+shownFolder+", m.flags, "+shownAts+" FROM messages m WHERE m.id IN ("+
-		strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+")", args...)
+		placeholders(len(ids))+")", args...)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1284,7 +1284,7 @@ func (s *Service) UndoPurge(ctx context.Context, ids []int64) (gone int, err err
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	marks := placeholders(len(ids))
 	args := make([]any, len(ids))
 	for i, id := range ids {
 		args[i] = id
