@@ -993,10 +993,6 @@ func (s *Service) startSMIMEPrefetch() {
 	}()
 }
 
-func smimePlaceholders(n int) string {
-	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
-}
-
 func smimeNotInClause(col string, ids []int64, args *[]any) string {
 	if len(ids) == 0 {
 		return ""
@@ -1004,7 +1000,7 @@ func smimeNotInClause(col string, ids []int64, args *[]any) string {
 	for _, id := range ids {
 		*args = append(*args, id)
 	}
-	return " AND " + col + " NOT IN (" + smimePlaceholders(len(ids)) + ")"
+	return " AND " + col + " NOT IN (" + placeholders(len(ids)) + ")"
 }
 
 func prefetchBudgetLimit(budget, maxCap int64) int64 {
@@ -1067,7 +1063,7 @@ func (s *Service) querySMIMEBatch(ctx context.Context, accountID, smimeUsed, inl
 			JOIN messages m ON m.id = a.message_id
 			JOIN message_locations l ON l.message_id = m.id
 			JOIN folders f ON f.id = l.folder_id
-			WHERE m.account_id = ? AND m.thread_id IN (`+smimePlaceholders(len(threads))+`)
+			WHERE m.account_id = ? AND m.thread_id IN (`+placeholders(len(threads))+`)
 				AND l.shown = 1 AND l.server_ref IS NOT NULL
 				AND a.cache_path IS NULL
 				AND `+kindSQL+skipClause+`
