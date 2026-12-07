@@ -49,6 +49,9 @@ type MessageSummary struct {
 	// Via is set on mail SimpleLogin forwarded, as Godwit believes it (ADR
 	// 0053): the alias and the real sender; From stays the reverse alias.
 	Via *SimpleLoginVia `json:",omitempty"`
+	// HasUnsubscribe is true when the message is not in junk or a local archive
+	// and its stored List-Unsubscribe header holds a valid https, http, or mailto URI.
+	HasUnsubscribe bool `json:",omitempty"`
 }
 
 // MessagePage is one page of a flat message list.
@@ -101,7 +104,7 @@ func (a AttachmentInfo) Name() string {
 	return FileName(a.Filename, "attachment")
 }
 
-const msgCols = `m.id, m.thread_id, ` + shownFolder + `, m.subject, m.from_addr, m.snippet, m.to_addrs, m.cc_addrs, m.date, m.flags, m.has_attachments, m.auth_results, m.security_status, m.security_reason, m.security_scanned_at, ` + shownFolders
+const msgCols = `m.id, m.thread_id, ` + shownFolder + `, m.subject, m.from_addr, m.snippet, m.to_addrs, m.cc_addrs, m.date, m.flags, m.has_attachments, m.auth_results, m.security_status, m.security_reason, m.security_scanned_at, ` + shownFolders + `, ` + listUnsubscribeCol
 
 var msgColCount = strings.Count(msgCols, ",") + 1
 
@@ -129,11 +132,15 @@ func scanSummary(r []any) MessageSummary {
 	} else if secScanned > 0 {
 		sec = gomail.EvaluateSecurity(from, authRes)
 	}
+	hasUnsub := false
+	if raw := store.Str(r[16]); raw != "" {
+		hasUnsub = unsubscribeOf(raw, "", "").Method != ""
+	}
 	return MessageSummary{ID: store.Int(r[0]), ThreadID: store.Int(r[1]), FolderID: store.Int(r[2]),
 		Subject: store.Str(r[3]), From: from, FromName: explicitHeaderName(from), Snippet: gomail.Snippet(store.Str(r[5])), // clean of what an older sync kept
 		To: jsonList(store.Str(r[6])), Cc: jsonList(store.Str(r[7])), Date: time.Unix(store.Int(r[8]), 0),
 		Flags: strings.Fields(store.Str(r[9])), HasAttachments: store.Int(r[10]) != 0,
-		AuthResults: authRes, Security: sec, FolderIDs: scanFolderIDs(r[15])}
+		AuthResults: authRes, Security: sec, FolderIDs: scanFolderIDs(r[15]), HasUnsubscribe: hasUnsub}
 }
 
 func (s *Service) addressBookNames(ctx context.Context, keys []string) (map[string]string, error) {
@@ -167,6 +174,9 @@ func (s *Service) addressBookNames(ctx context.Context, keys []string) (map[stri
 }
 
 func (s *Service) fillFromNames(ctx context.Context, items []MessageSummary) error {
+	if err := s.clearBlockedUnsubscribe(ctx, items); err != nil {
+		return err
+	}
 	if err := s.decorateSimpleLogin(ctx, items); err != nil { // SimpleLogin's reverse aliases as the people (ADR 0053)
 		return err
 	}

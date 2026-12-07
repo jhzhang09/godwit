@@ -68,6 +68,39 @@ func TestSettingsRoundTrip(t *testing.T) {
 	assert.Equal(t, ProxySystem, got.ProxyMode, "settings stored before the proxy setting follow the system")
 }
 
+func TestSettingsAccountNotificationsPersist(t *testing.T) {
+	dir := t.TempDir()
+	s := settingsService(t, dir, "")
+	st, err := s.GetSettings(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, st.NotifyNewMailDisabledAccounts, "existing accounts stay enabled")
+	st.NotifyNewMailDisabledAccounts = map[int64]bool{1: true, 2: true}
+	_, err = s.SetSettings(t.Context(), st)
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	s = settingsService(t, dir, "")
+	st, err = s.GetSettings(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, map[int64]bool{1: true, 2: true}, st.NotifyNewMailDisabledAccounts)
+	delete(st.NotifyNewMailDisabledAccounts, 1)
+	st.NotifyNewMail = false
+	_, err = s.SetSettings(t.Context(), st)
+	require.NoError(t, err)
+	st, err = s.GetSettings(t.Context())
+	require.NoError(t, err)
+	require.False(t, st.NotifyNewMailDisabledAccounts[1])
+	require.True(t, st.NotifyNewMailDisabledAccounts[2], "another account remains muted")
+	st.NotifyNewMail = true
+	_, err = s.SetSettings(t.Context(), st)
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	s = settingsService(t, dir, "")
+	st, err = s.GetSettings(t.Context())
+	require.NoError(t, err)
+	require.True(t, st.NotifyNewMail)
+	require.Equal(t, map[int64]bool{2: true}, st.NotifyNewMailDisabledAccounts)
+}
+
 func TestSettingsJudgeThresholdBounds(t *testing.T) {
 	for raw, want := range map[string]float64{
 		`{}`:                      0.8,

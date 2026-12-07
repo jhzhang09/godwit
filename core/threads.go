@@ -35,6 +35,9 @@ type ThreadSummary struct {
 	HasAttachments   bool
 	SMIME            string
 	Security         gomail.SecurityReport
+	// UnsubscribeMessageID is the newest non-junk, non-archive message in the
+	// thread with a valid stored List-Unsubscribe header (0 for none).
+	UnsubscribeMessageID int64 `json:",omitempty"`
 }
 
 // ThreadPage is one page of threads.
@@ -156,7 +159,7 @@ func (s *Service) fillThreads(ctx context.Context, items []ThreadSummary, only s
 	}
 	ms, err := s.db.Query(ctx, `SELECT thread_id, from_addr, snippet, flags, has_attachments, auth_results, security_status, security_reason, security_scanned_at,
 		m.account_id,
-		(SELECT COALESCE(NULLIF(role_override, ''), role, '') FROM folders WHERE id = `+shownFolder+`), `+shownFolders+`, m.reply_to, `+listIDIfReplyTo+` FROM messages m
+		(SELECT COALESCE(NULLIF(role_override, ''), role, '') FROM folders WHERE id = `+shownFolder+`), `+shownFolders+`, m.reply_to, `+listIDIfReplyTo+`, m.id, `+listUnsubscribeCol+` FROM messages m
 		WHERE thread_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`) AND `+notPurgedCond+only+` ORDER BY date DESC, id DESC`, ids...)
 	if err != nil {
 		return err
@@ -188,6 +191,17 @@ func (s *Service) fillThreads(ctx context.Context, items []ThreadSummary, only s
 	}
 	slPeople, err := s.simpleLoginPeople(ctx, froms) // a reverse alias shows as the person (ADR 0053)
 	if err != nil {
+		return err
+	}
+	var blockedFolders map[int64]bool
+	var unsubGuardsLoaded bool
+	loadUnsubGuards := func() error {
+		if unsubGuardsLoaded {
+			return nil
+		}
+		unsubGuardsLoaded = true
+		var err error
+		blockedFolders, err = s.noUnsubscribeFolders(ctx)
 		return err
 	}
 	seen := map[string]bool{}
@@ -222,7 +236,8 @@ func (s *Service) fillThreads(ctx context.Context, items []ThreadSummary, only s
 		// Read once it is in Sent: your own mail, which another client or an
 		// import can leave unflagged.
 		flags := store.Str(r[3])
-		inSent := !rewritten && slices.ContainsFunc(scanFolderIDs(r[11]), func(f int64) bool { return slices.Contains(sentIDs, any(f)) })
+		folderIDs := scanFolderIDs(r[11])
+		inSent := !rewritten && slices.ContainsFunc(folderIDs, func(f int64) bool { return slices.Contains(sentIDs, any(f)) })
 		if !strings.Contains(flags, `\Seen`) && !inSent {
 			t.Unread++
 		}
@@ -230,6 +245,16 @@ func (s *Service) fillThreads(ctx context.Context, items []ThreadSummary, only s
 			t.Flagged++
 		}
 		t.HasAttachments = t.HasAttachments || store.Int(r[4]) != 0
+		if t.UnsubscribeMessageID == 0 {
+			if raw := store.Str(r[15]); raw != "" && unsubscribeOf(raw, "", "").Method != "" {
+				if err := loadUnsubGuards(); err != nil {
+					return err
+				}
+				if !slices.ContainsFunc(folderIDs, func(f int64) bool { return blockedFolders[f] }) {
+					t.UnsubscribeMessageID = store.Int(r[14])
+				}
+			}
+		}
 		name := cmp.Or(simpleLoginName(slPeople, fromAddr), explicitHeaderName(fromAddr))
 		if name == "" {
 			name = cmp.Or(bookNames[gomail.AddrKey(fromAddr)], displayName(fromAddr))

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -216,6 +217,77 @@ func TestMailNotifierPreviewOn(t *testing.T) {
 	}
 }
 
+func TestMailNotifierBannerClaim(t *testing.T) {
+	r := newNotifierRig(t, nil)
+	claims := new(NotificationClaims)
+	r.notifier.claimAlert = claims.Claim
+	r.notifier.releaseAlert = claims.Release
+	r.deliver("INBOX", coretest.Msg("first@example.com", r.acc.Email, "First", ""), coretest.Msg("login@example.com", r.acc.Email, "Verification code: 123456", ""))
+	r.notifier.mu.Lock()
+	got := r.notifier.newMail[r.acc.ID]
+	if got == nil || len(got.msgs) != 2 {
+		r.notifier.mu.Unlock()
+		t.Fatal("arrivals were not queued")
+	}
+	bannerID := got.msgs[1]
+	claims.Claim(bannerID)
+	r.notifier.timers[r.acc.ID]()
+	delete(r.notifier.newMail, r.acc.ID)
+	delete(r.notifier.timers, r.acc.ID)
+	r.notifier.mu.Unlock()
+	r.notifier.notifyBatch(context.Background(), r.acc.ID, got, false, false, time.Now())
+	notes := r.sink.Notes()
+	if len(notes) != 1 || notes[0].MessageID == bannerID {
+		t.Fatalf("ordinary notes = %+v, want only the message without a banner", notes)
+	}
+	if claims.Claim(notes[0].MessageID) {
+		t.Fatal("successful ordinary notification did not retain its claim")
+	}
+}
+
+func TestMailNotifierAccountDisabled(t *testing.T) {
+	r := newNotifierRig(t, nil)
+	st, err := r.env.Svc.GetSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{"NotifyNewMailDisabledAccounts":{"%d":true}}`, r.acc.ID)), &st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.env.Svc.SetSettings(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	r.deliver("INBOX", coretest.Msg("bob@example.com", r.acc.Email, "Quiet", "body"))
+	// Run the gathered batch synchronously so the negative assertion observes
+	// completed notification work, not an arbitrarily short sleep.
+	r.notifier.mu.Lock()
+	got := r.notifier.newMail[r.acc.ID]
+	if got == nil {
+		r.notifier.mu.Unlock()
+		t.Fatal("arrival was not queued")
+	}
+	r.notifier.timers[r.acc.ID]()
+	delete(r.notifier.newMail, r.acc.ID)
+	delete(r.notifier.timers, r.acc.ID)
+	r.notifier.mu.Unlock()
+	r.notifier.notifyBatch(context.Background(), r.acc.ID, got, false, false, time.Now())
+	if notes := r.sink.Notes(); len(notes) != 0 {
+		t.Fatalf("disabled account notified: %+v", notes)
+	}
+	st, err = r.env.Svc.GetSettings(context.Background())
+	if err != nil || !st.NotifyNewMailDisabledAccounts[r.acc.ID] {
+		t.Fatalf("disabled account not persisted: settings=%+v err=%v", st, err)
+	}
+	delete(st.NotifyNewMailDisabledAccounts, r.acc.ID)
+	if _, err := r.env.Svc.SetSettings(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	r.deliver("INBOX", coretest.Msg("bob@example.com", r.acc.Email, "Enabled", "body"))
+	if notes := r.waitNotes(1); len(notes) != 1 || notes[0].Subtitle != "Enabled" {
+		t.Fatalf("enabled account notes: %+v", notes)
+	}
+}
+
 func TestMailNotifierSuppression(t *testing.T) {
 	t.Run("window in foreground", func(t *testing.T) {
 		r := newNotifierRig(t, nil)
@@ -351,8 +423,10 @@ func TestMailNotifierBlockedSenders(t *testing.T) {
 }
 
 func TestMailNotifierSignInCodes(t *testing.T) {
-	t.Run("suppresses newest sign-in code when banner supported and preview on", func(t *testing.T) {
+	t.Run("hands newest sign-in code to the banner when preview on", func(t *testing.T) {
 		r := newNotifierRig(t, func(st *core.Settings) { st.NotifyPreview = true })
+		handed := make(chan int64, 2)
+		r.notifier.handOff = func(id int64) { handed <- id }
 		r.deliver("INBOX",
 			coretest.Msg("first@example.com", r.acc.Email, "Verification code: 111111", ""),
 			coretest.Msg("second@example.com", r.acc.Email, "Verification code: 222222", ""),
@@ -360,6 +434,40 @@ func TestMailNotifierSignInCodes(t *testing.T) {
 		notes := r.waitNotes(1)
 		if len(notes) != 1 || notes[0].Subtitle != "Verification code: 111111" {
 			t.Fatalf("notes = %+v, want only older code notified while newest uses banner", notes)
+		}
+		select {
+		case id := <-handed:
+			if id == notes[0].MessageID {
+				t.Fatalf("handed off the notified code %d", id)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("newest code was not handed to the banner")
+		}
+	})
+
+	t.Run("notifies codes when there is no banner path", func(t *testing.T) {
+		r := newNotifierRig(t, func(st *core.Settings) { st.NotifyPreview = true })
+		r.deliver("INBOX",
+			coretest.Msg("first@example.com", r.acc.Email, "Verification code: 111111", ""),
+			coretest.Msg("second@example.com", r.acc.Email, "Verification code: 222222", ""),
+		)
+		notes := r.waitNotes(2)
+		if len(notes) != 2 {
+			t.Fatalf("notes = %+v, want both codes notified without a banner path", notes)
+		}
+	})
+
+	t.Run("failed notification releases its claim", func(t *testing.T) {
+		r := newNotifierRig(t, nil)
+		claims := new(NotificationClaims)
+		r.notifier.claimAlert = claims.Claim
+		r.notifier.releaseAlert = claims.Release
+		r.sink.notifyErr = errors.New("notification denied")
+		r.deliver("INBOX", coretest.Msg("login@example.com", r.acc.Email, "Verification code: 555555", ""))
+		notes := r.waitNotes(1)
+		r.waitUntil("failure logged", func() bool { return len(r.logged()) > 0 })
+		if !claims.Claim(notes[0].MessageID) {
+			t.Fatal("failed ordinary delivery prevented banner fallback")
 		}
 	})
 

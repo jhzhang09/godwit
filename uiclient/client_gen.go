@@ -649,10 +649,6 @@ func (cl *Client) RecentLog() string {
 	return callVal[string](cl, context.Background(), "RecentLog")
 }
 
-func (cl *Client) RecentSignInCodes(ctx context.Context, now time.Time) ([]core.SignInCode, error) {
-	return call[[]core.SignInCode](cl, ctx, "RecentSignInCodes", now)
-}
-
 func (cl *Client) RecheckSending(ctx context.Context, id int64) (core.CheckReport, error) {
 	return call[core.CheckReport](cl, ctx, "RecheckSending", id)
 }

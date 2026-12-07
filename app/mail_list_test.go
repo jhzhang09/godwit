@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -2388,4 +2389,199 @@ func TestOptimisticDeleteRapidAdvanceAndEmptyStates(t *testing.T) {
 		close(gate)
 		h.waitMail("both deleted in saved view", func() bool { return len(p.items) == 0 && len(p.leaving) == 0 })
 	})
+}
+
+func TestMailListContextMenuUnsubscribe(t *testing.T) {
+	h, link, posts := unsubHarness(t, http.StatusOK)
+	acc := h.app.accounts[0]
+	base := h.clock.Now()
+	oneClick := []coretest.MsgOption{
+		coretest.Header("List-Unsubscribe: <" + link + ">"),
+		coretest.Header("List-Unsubscribe-Post: List-Unsubscribe=One-Click"),
+		coretest.Header("List-Id: Shop Deals <deals.shop.example>"),
+	}
+	webOnly := []coretest.MsgOption{
+		coretest.Header("List-Unsubscribe: <https://news.example.com/unsub?id=42>"),
+	}
+	mailtoOnly := []coretest.MsgOption{
+		coretest.Header("List-Unsubscribe: <mailto:leave@lists.example.com?subject=unsubscribe>"),
+	}
+	h.put(acc, "INBOX", coretest.Msg("Shop <news@shop.example>", acc.Email, "Deals", "Sale!", append([]coretest.MsgOption{at(base, 4)}, oneClick...)...))
+	h.put(acc, "INBOX", coretest.Msg("Digest <digest@news.example.com>", acc.Email, "WebNews", "Read.", append([]coretest.MsgOption{at(base, 3)}, webOnly...)...))
+	h.put(acc, "INBOX", coretest.Msg("List <list@lists.example.com>", acc.Email, "MailNews", "Notes.", append([]coretest.MsgOption{at(base, 2)}, mailtoOnly...)...))
+	h.put(acc, "INBOX", coretest.Msg("Bob <bob@example.com>", acc.Email, "PlainMail", "Hi.", at(base, 1)))
+	if err := h.env.IMAP(acc.ID).User.Create("Junk", nil); err != nil {
+		t.Fatal(err)
+	}
+	h.put(acc, "Junk", coretest.Msg("Spam <spam@bad.example>", acc.Email, "SpamDeals", "Buy!", append([]coretest.MsgOption{at(base, 0)}, oneClick...)...))
+	h.syncNow(acc)
+	h.waitMail("all four inbox rows loaded", func() bool { return len(h.items()) == 4 })
+
+	unsubLabel := i18n.T("reader.unsubscribe")
+	junkLabel := i18n.T("mail.action.junk")
+	delLabel := i18n.T("mail.action.delete")
+
+	// 1. One-click newsletter: Unsubscribe appears directly under Move to Junk (before Delete),
+	// opens confirmation dialog before POSTing, and POSTs once upon confirmation.
+	if err := h.tt.RightClick("Deals"); err != nil {
+		t.Fatal(err)
+	}
+	menu := h.tt.Menu()
+	ji, uiIdx, di := slices.Index(menu, junkLabel), slices.Index(menu, unsubLabel), slices.Index(menu, delLabel)
+	if ji < 0 || uiIdx != ji+1 || di != uiIdx+1 {
+		t.Fatalf("expected %q right after %q and before %q; menu = %q", unsubLabel, junkLabel, delLabel, menu)
+	}
+	if err := h.tt.ChooseMenuItem(unsubLabel); err != nil {
+		t.Fatal(err)
+	}
+	h.see("127.0.0.1")
+	if posts.Load() != 0 {
+		t.Fatal("posted before confirming one-click unsubscribe dialog")
+	}
+	h.tt.Key(0, ui.KeyEnter)
+	h.see("已向 127.0.0.1 发送退订请求")
+	if n := posts.Load(); n != 1 {
+		t.Fatalf("expected 1 one-click POST, got %d", n)
+	}
+
+	// 2. Web-only newsletter: choosing Unsubscribe opens the link confirmation dialog.
+	if err := h.tt.RightClick("WebNews"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.tt.ChooseMenuItem(unsubLabel); err != nil {
+		t.Fatal(err)
+	}
+	h.until("web unsubscribe link dialog shown", func() bool {
+		h.tt.Frame()
+		return h.app.linkOpen && h.app.link == "https://news.example.com/unsub?id=42"
+	})
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+
+	// 3. Mailto-only newsletter: choosing Unsubscribe opens a compose draft (never auto-sends).
+	if err := h.tt.RightClick("MailNews"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.tt.ChooseMenuItem(unsubLabel); err != nil {
+		t.Fatal(err)
+	}
+	d := h.draft(h.composeOpened(0))
+	if len(d.To) != 1 || d.To[0] != "leave@lists.example.com" {
+		t.Fatalf("mailto unsubscribe draft To = %v, want [leave@lists.example.com]", d.To)
+	}
+
+	// 4. Plain email without List-Unsubscribe: menu omits Unsubscribe.
+	if err := h.tt.RightClick("PlainMail"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(h.tt.Menu(), unsubLabel) {
+		t.Fatalf("plain email should not offer %q: %q", unsubLabel, h.tt.Menu())
+	}
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+
+	// 5. Multi-selection: menu omits Unsubscribe even when selected rows have the header.
+	h.click("Deals")
+	h.click("Deals")
+	h.tt.Key(ui.Cmd, ui.KeyA)
+	h.tt.Frame()
+	if err := h.tt.RightClick("Deals"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(h.tt.Menu(), unsubLabel) {
+		t.Fatalf("multi-selection should not offer %q: %q", unsubLabel, h.tt.Menu())
+	}
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+
+	// 6. Junk folder: never offers Unsubscribe.
+	h.click(i18n.T("mail.folder.junk"))
+	h.waitMail("junk row loaded", func() bool { return len(h.items()) == 1 && h.tt.HasText("SpamDeals") })
+	if err := h.tt.RightClick("SpamDeals"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(h.tt.Menu(), unsubLabel) {
+		t.Fatalf("junk folder should not offer %q: %q", unsubLabel, h.tt.Menu())
+	}
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+
+	// 6b (F1): searching while viewing Junk still offers Unsubscribe on Inbox hits,
+	// while omitting it on Junk hits.
+	p := h.app.mail
+	h.post(func() {
+		p.searchOpen = true
+		p.query = "Deals"
+		p.runSearch()
+	})
+	h.until("Deals search results loaded", func() bool {
+		h.tt.Frame()
+		return p.searched && h.tt.HasText("Deals") && h.tt.HasText("SpamDeals")
+	})
+	if err := h.tt.RightClick("Deals"); err != nil {
+		t.Fatal(err)
+	}
+	searchMenu := h.tt.Menu()
+	if uiIdx, di := slices.Index(searchMenu, unsubLabel), slices.Index(searchMenu, delLabel); uiIdx < 0 || di != uiIdx+1 {
+		t.Fatalf("inbox search hit from Junk view should offer %q before %q; menu = %q", unsubLabel, delLabel, searchMenu)
+	}
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+	if err := h.tt.RightClick("SpamDeals"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(h.tt.Menu(), unsubLabel) {
+		t.Fatalf("junk search hit should not offer %q: %q", unsubLabel, h.tt.Menu())
+	}
+	h.tt.Key(0, ui.KeyEscape)
+	h.post(func() { p.closeSearch() })
+	h.drain()
+	h.tt.Frame()
+
+	// 7. Flat message mode (ThreadView = false): Inbox row still shows Unsubscribe under Move to Junk.
+	h.click(i18n.T("mail.unified.inbox"))
+	h.waitMail("back in inbox", func() bool { return len(h.items()) == 4 })
+	st := h.app.settings
+	st.ThreadView = false
+	h.post(func() { h.app.changeSettings(st) })
+	h.waitMail("flat message mode loaded", func() bool { return !h.app.mail.threads && len(h.items()) == 4 })
+	if err := h.tt.RightClick("Deals"); err != nil {
+		t.Fatal(err)
+	}
+	flatMenu := h.tt.Menu()
+	if ji, uiIdx := slices.Index(flatMenu, junkLabel), slices.Index(flatMenu, unsubLabel); ji < 0 || uiIdx != ji+1 {
+		t.Fatalf("flat mode expected %q right after %q; menu = %q", unsubLabel, junkLabel, flatMenu)
+	}
+	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
+
+	// 8. In-flight list-menu unsubscribe syncs into the open reader's button state.
+	h.click("Deals")
+	h.until("reader loaded Deals unsubscribe header", func() bool {
+		h.tt.Frame()
+		return p.reader.unsubMessage() != 0
+	})
+	dealID := p.reader.unsubMessage()
+	h.post(func() {
+		h.app.closeToasts = append(h.app.closeToasts, i18n.Tf("reader.unsubscribe.sent", "127.0.0.1"))
+		if p.unsubbing == nil {
+			p.unsubbing = map[int64]bool{}
+		}
+		p.unsubbing[dealID] = true
+		p.reader.unsubscribe(dealID)
+	})
+	h.drain()
+	h.tt.Frame()
+	if p.reader.unsubDlg {
+		t.Fatal("reader opened unsubscribe dialog while list-menu unsubscribe was in flight")
+	}
+	if h.tt.HasText(unsubLabel) {
+		t.Fatal("reader still showed clickable Unsubscribe button while list-menu unsubscribe was in flight")
+	}
+	h.post(func() { delete(p.unsubbing, dealID) })
+	h.drain()
+	h.tt.Frame()
+	if !h.tt.HasText(unsubLabel) {
+		t.Fatal("reader did not restore Unsubscribe button after list-menu unsubscribe finished")
+	}
 }

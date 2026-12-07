@@ -18,6 +18,8 @@
 
 ## macOS
 
+- [ ] **默认邮件应用（`mailto`）**：「邮件 › 设置 › 通用 › 默认电子邮件阅读程序」选 Godwit，先在 Godwit 没运行、再在运行时 `open 'mailto:a@example.com?cc=b@example.com&subject=Hi&body=Hello'`。通过：两次都打开写信窗口，各栏已填好。
+
 通知与权限：
 
 - [ ] **通知授权只问一次**：全新安装后第一次需要通知时。通过：只弹一次通知授权；「系统设置 › 通知」里只有一个 Godwit，名字和图标是 Godwit 的，没有第二个条目或无图标的条目。
@@ -43,10 +45,13 @@
 - [ ] **托盘**：关掉窗口后托盘图标还在。通过：「打开 Godwit」打开窗口；写信入口打开写信窗口；「退出并停止收信」退出后没有 Godwit 进程。
 - [ ] **MSIX 登录启动（`StartupTask`）**：后台收信选「一直继续」，再关回别的模式。通过：任务管理器「启动应用」里 Godwit 随之变成「已启用」/「已禁用」；选「一直继续」时注销登录后只有后端和托盘、没有窗口。这段 WinRT 代码从没在真机上跑过，出任何错都开 issue。
 - [ ] **MSIX 在任务管理器里被禁用**：在任务管理器「启动应用」禁用 Godwit，再打开 Godwit 设置。通过：后台收信下面显示登录启动已在系统里关闭的提示。
+- [ ] **MSIX 当默认邮件应用（`mailto`）**：「设置 › 应用 › 默认应用 › 电子邮件」选 Godwit，先在 Godwit 没运行时、再在它运行时点网页上的 `mailto:a@example.com?cc=b@example.com&subject=Hi&body=Hello` 链接。通过：两次都打开写信窗口，收件人、抄送、主题和正文都已填好；运行时没有起第二个 Godwit。
+- [ ] **安装程序版的 `mailto`**：Godwit 运行时执行 `start mailto:a@example.com?subject=Hi`（默认应用未选别的邮件应用时）。通过：打开填好的写信窗口；卸载后 `HKCU\Software\Classes\mailto` 消失。
 - [ ] **安装程序版的 Run 键**：非 MSIX 版选「一直继续」。通过：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 里有指向 `Godwit.exe` 的一项；关回别的模式后这一项消失；注销登录后只起后端和托盘。
 
 ## Linux
 
+- [ ] **默认邮件应用（`mailto`）**：`xdg-mime default <Godwit 的 .desktop> x-scheme-handler/mailto`，先在 Godwit 没运行、再在运行时执行 `xdg-open "mailto:a@example.com?subject=Hi&body=Hello"`。通过：两次都打开填好的写信窗口，没有第二个 Godwit。
 - [ ] **后端常驻并发通知**：打开 Godwit，后台收信选「关窗后继续，退出即停止」，关窗后发信。通过：桌面通知弹出，名字是 Godwit；托盘（有托盘的桌面上）还在。
 - [ ] **验证码横幅**：同上，发一封带验证码的信。通过：弹出验证码通知。
 - [ ] **systemd 用户服务**：按 README「Receive mail from login on Linux」写好 `godwit.service` 并 `systemctl --user enable --now godwit`，然后打开桌面应用。通过：界面连上这个后端；退出界面后 `systemctl --user status godwit` 仍是 active；重新登录后后端自己起来并发通知。

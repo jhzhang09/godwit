@@ -36,7 +36,11 @@ func (s *Service) GetMessageText(ctx context.Context, id int64) (MessageText, er
 		return MessageText{}, fmt.Errorf("message %d not found", id)
 	}
 	r := rows.Values[0]
-	m := MessageText{MessageSummary: scanSummary(r), AccountID: store.Int(r[msgColCount]), ReplyTo: store.Str(r[msgColCount+1]),
+	summary := []MessageSummary{scanSummary(r)}
+	if err := s.clearBlockedUnsubscribe(ctx, summary); err != nil {
+		return MessageText{}, err
+	}
+	m := MessageText{MessageSummary: summary[0], AccountID: store.Int(r[msgColCount]), ReplyTo: store.Str(r[msgColCount+1]),
 		Truncated: store.Int(r[msgColCount+3]) != 0}
 	body := Message{Text: store.BodyString(r[msgColCount+2])}
 	if raw := store.BodyString(r[msgColCount+4]); raw != "" {

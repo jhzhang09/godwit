@@ -42,6 +42,12 @@ type NotificationSink interface {
 
 // MailNotifierDeps are MailNotifier's collaborators.
 type MailNotifierDeps struct {
+	// ClaimAlert coordinates with a sign-in banner; nil disables deduplication.
+	ClaimAlert   func(int64) bool
+	ReleaseAlert func(int64)
+	// HandOff gives the newest sign-in code to the banner path instead of an
+	// ordinary notification; nil means no banner path, so it is notified.
+	HandOff    func(int64)
 	Svc        MailNotifierService
 	Sink       NotificationSink
 	Clock      Clock
@@ -54,13 +60,16 @@ type MailNotifierDeps struct {
 // MailNotifier batches newly received mail per account and decides what to
 // move to Junk or show as a system notification, without needing a window.
 type MailNotifier struct {
-	svc        MailNotifierService
-	sink       NotificationSink
-	clock      Clock
-	foreground func() bool
-	lang       func() string
-	post       func(func())
-	logf       func(format string, args ...any)
+	claimAlert   func(int64) bool
+	releaseAlert func(int64)
+	handOff      func(int64)
+	svc          MailNotifierService
+	sink         NotificationSink
+	clock        Clock
+	foreground   func() bool
+	lang         func() string
+	post         func(func())
+	logf         func(format string, args ...any)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -74,15 +83,18 @@ type MailNotifier struct {
 func NewMailNotifier(d MailNotifierDeps) *MailNotifier {
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &MailNotifier{
-		svc:        d.Svc,
-		sink:       d.Sink,
-		clock:      d.Clock,
-		foreground: d.Foreground,
-		lang:       d.Language,
-		post:       d.Post,
-		logf:       d.Logf,
-		ctx:        ctx,
-		cancel:     cancel,
+		claimAlert:   d.ClaimAlert,
+		releaseAlert: d.ReleaseAlert,
+		handOff:      d.HandOff,
+		svc:          d.Svc,
+		sink:         d.Sink,
+		clock:        d.Clock,
+		foreground:   d.Foreground,
+		lang:         d.Language,
+		post:         d.Post,
+		logf:         d.Logf,
+		ctx:          ctx,
+		cancel:       cancel,
 	}
 	if n.clock == nil {
 		n.clock = realClock{}
@@ -193,25 +205,39 @@ func (n *MailNotifier) notifyBatch(ctx context.Context, acc int64, got *arrivals
 		}
 		return
 	}
-	if !st.NotifyNewMail || !n.sink.NotificationsSupported() {
+	if !st.NotifyNewMail || st.NotifyNewMailDisabledAccounts[acc] || !n.sink.NotificationsSupported() {
 		return
 	}
-	if st.NotifyPreview && banner {
-		// Only the newest code takes the banner; older ones in the same batch
-		// keep their ordinary notification.
-		if codes, err := n.svc.RecentSignInCodes(ctx, now); err == nil && len(codes) > 0 {
-			msgs = slices.DeleteFunc(msgs, func(m core.MessageSummary) bool { return m.ID == codes[0].MessageID })
+	if st.NotifyPreview && banner && n.handOff != nil {
+		// Only the newest code of an account that notifies takes the banner, as the
+		// tray picks it; older ones in the same batch keep their ordinary notification.
+		if codes, err := n.svc.RecentSignInCodes(ctx, now); err == nil {
+			if i := slices.IndexFunc(codes, func(c core.SignInCode) bool { return !st.NotifyNewMailDisabledAccounts[c.AccountID] }); i >= 0 {
+				id := codes[i].MessageID
+				if j := slices.IndexFunc(msgs, func(m core.MessageSummary) bool { return m.ID == id }); j >= 0 {
+					msgs = slices.Delete(msgs, j, j+1)
+					n.handOff(id)
+				}
+			}
 		}
 	}
 	texts := i18n.In(i18n.Match(cmp.Or(st.UILanguage, n.lang())))
 	for _, m := range msgs {
+		if n.claimAlert != nil && !n.claimAlert(m.ID) {
+			continue
+		}
 		note := Notification{ID: "message:" + strconv.FormatInt(m.ID, 10), MessageID: m.ID, Title: "Godwit", Body: texts.NotifyNewMail()}
 		if st.NotifyPreview {
 			note.Title, note.Subtitle, note.Body = displayName(m.From), m.Subject, m.Snippet
 			note.Sender, note.ThreadID = m.From, m.ThreadID
 		}
-		if err := n.sink.Notify(note); err != nil && ctx.Err() == nil {
-			n.logf("notify: account %d: %v", acc, err)
+		if err := n.sink.Notify(note); err != nil {
+			if n.releaseAlert != nil {
+				n.releaseAlert(m.ID)
+			}
+			if ctx.Err() == nil {
+				n.logf("notify: account %d: %v", acc, err)
+			}
 		}
 	}
 }

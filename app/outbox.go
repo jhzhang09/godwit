@@ -151,10 +151,10 @@ func (p *mailPage) outboxActions(it core.OutboxItem, now time.Time) []outboxActi
 func outboxStatus(it core.OutboxItem, now time.Time) string {
 	switch {
 	case it.State == "queued" && it.NextAttempt.After(now):
-		return i18n.Tf("outbox.state.retrying", it.NextAttempt.In(now.Location()).Format("15:04"))
+		return i18n.Tf("outbox.state.retrying", i18n.FormatTime(it.NextAttempt.In(now.Location())))
 	case isScheduled(it) && it.SendAt.After(now):
 		at := it.SendAt.In(now.Location())
-		return i18n.Tf("outbox.state.scheduled", i18n.FormatDate(at, now)+" "+at.Format("15:04"))
+		return i18n.Tf("outbox.state.scheduled", i18n.FormatDate(at, now)+" "+i18n.FormatTime(at))
 	case inUndoWindow(it, now):
 		return i18n.T("outbox.state.undo")
 	}

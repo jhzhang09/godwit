@@ -49,8 +49,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "godwit: unknown command %q\n", fs.Arg(0))
+	// mailto: links, Godwit being the mail app, reach mygo's OnOpenURL (gui).
+	if i := slices.IndexFunc(fs.Args(), func(a string) bool { return !app.IsMailto(a) }); i >= 0 {
+		fmt.Fprintf(stderr, "godwit: unknown command %q\n", fs.Arg(i))
 		fs.Usage()
 		return 2
 	}

@@ -47,6 +47,7 @@ type mailItem struct {
 	Msg                    core.MessageSummary // a message row's own summary
 	Labels                 []core.AppliedLabel
 	Security               gomail.SecurityReport
+	UnsubMsgID             int64 // message carrying a valid List-Unsubscribe header (0 for none)
 
 	// In a view: its group, and what ViewRow says of it.
 	Group       string
@@ -60,12 +61,15 @@ type mailItem struct {
 func threadItem(t core.ThreadSummary) mailItem {
 	return mailItem{ID: t.ID, AccountID: t.AccountID, Thread: true, Who: strings.Join(t.Participants, ", "), Subject: t.Subject, Snippet: t.Snippet,
 		Date: t.LastDate, Count: t.Count, Unread: t.Unread, Flagged: t.Flagged, Attach: t.HasAttachments,
-		SMIME: t.SMIME, Security: t.Security, Msg: core.MessageSummary{From: t.From, SMIME: t.SMIME}}
+		SMIME: t.SMIME, Security: t.Security, UnsubMsgID: t.UnsubscribeMessageID, Msg: core.MessageSummary{From: t.From, SMIME: t.SMIME}}
 }
 
 func messageItem(m core.MessageSummary) mailItem {
 	it := mailItem{ID: m.ID, Who: cmp.Or(m.FromName, displayName(m.From)), Subject: m.Subject, Snippet: m.Snippet, Date: m.Date,
 		Count: 1, Attach: m.HasAttachments, SMIME: m.SMIME, Msg: m, Security: m.Security}
+	if m.HasUnsubscribe {
+		it.UnsubMsgID = m.ID
+	}
 	if !slices.Contains(m.Flags, `\Seen`) {
 		it.Unread = 1
 	}
@@ -153,6 +157,11 @@ type mailPage struct {
 
 	purgeAsk  bool       // Delete in Trash awaits its confirmation
 	purgeRows []mailItem // what it deletes permanently
+
+	unsub     core.Unsubscribe // a one-click unsubscribe from unsubID, waiting to be confirmed
+	unsubID   int64
+	unsubDlg  bool
+	unsubbing map[int64]bool // messages whose list-menu unsubscribe is under way
 
 	starredUnread      map[int64]int         // unread starred count by account
 	starredUnreadTotal int                   // total unread starred across all accounts
@@ -1056,6 +1065,111 @@ func (p *mailPage) purgeDialog(c *ui.Context) {
 		})
 }
 
+// unsubscribeDialog confirms a one-click unsubscribe started from the mail list menu.
+func (p *mailPage) unsubscribeDialog(c *ui.Context) {
+	if !p.unsubDlg {
+		return
+	}
+	id, u := p.unsubID, p.unsub
+	unsubscribeDialog(c, &p.unsubDlg, u, func() { p.sendUnsubscribe(id, u) })
+}
+
+// unsubscribeMsgID returns the message ID to unsubscribe from for row it, or 0
+// when it has no usable List-Unsubscribe header or lives in Junk/Sent/Drafts/archive.
+func (p *mailPage) unsubscribeMsgID(it mailItem) int64 {
+	if !it.Thread {
+		if f, ok := p.folder(it.Msg.FolderID); ok && (f.Role == "junk" || f.Role == "sent" || f.Role == "drafts") {
+			return 0
+		}
+		for _, fid := range it.Msg.FolderIDs {
+			if f, ok := p.folder(fid); ok && f.Role == "junk" {
+				return 0
+			}
+		}
+	}
+	if !p.searched {
+		if role := p.currentFolderRole(); role == "junk" || role == "sent" || role == "drafts" {
+			return 0
+		}
+	}
+	acc := it.AccountID
+	if acc == 0 && it.Msg.FolderID != 0 {
+		acc = p.accountOf(it.Msg.FolderID)
+	}
+	if acc != 0 && p.a.isArchiveID(acc) {
+		return 0
+	}
+	id := it.UnsubMsgID
+	if id == 0 && p.reader.loaded && p.reader.key[0] != 0 {
+		if (it.Thread && p.reader.key[1] == 0 && it.ID == p.reader.key[0]) || (!it.Thread && it.ID == p.reader.key[1]) {
+			id = p.reader.unsubMessage()
+		}
+	}
+	return id
+}
+
+func (p *mailPage) isUnsubscribing(id int64) bool {
+	if p.unsubbing[id] {
+		return true
+	}
+	if b := p.reader.bodies[id]; b != nil && b.unsubbing {
+		return true
+	}
+	return false
+}
+
+// unsubscribe unsubscribes from message id by its headers, matching the reader
+// and contacts page: one-click asks first, a web page opens after link
+// confirmation, and a mailto opens a draft.
+func (p *mailPage) unsubscribe(id int64) {
+	if id == 0 || p.isUnsubscribing(id) {
+		return
+	}
+	if p.unsubbing == nil {
+		p.unsubbing = map[int64]bool{}
+	}
+	p.unsubbing[id] = true
+	a := p.a
+	var u core.Unsubscribe
+	a.do(func(ctx context.Context) (err error) {
+		u, err = a.svc.UnsubscribeMethod(ctx, id)
+		return err
+	}, func(err error) {
+		delete(p.unsubbing, id)
+		switch {
+		case err != nil:
+			a.toastErr(err)
+		case u.Method == core.UnsubscribeOneClick:
+			p.unsub, p.unsubID, p.unsubDlg = u, id, true
+		case u.Method == core.UnsubscribeWeb:
+			a.openLink(u.URL)
+		case u.Method == core.UnsubscribeMail:
+			p.sendUnsubscribe(id, u)
+		default:
+			a.toastErr(core.ErrNoUnsubscribe)
+		}
+	})
+}
+
+func (p *mailPage) sendUnsubscribe(id int64, u core.Unsubscribe) {
+	if p.isUnsubscribing(id) {
+		return
+	}
+	if p.unsubbing == nil {
+		p.unsubbing = map[int64]bool{}
+	}
+	p.unsubbing[id] = true
+	a := p.a
+	var res core.UnsubscribeResult
+	a.do(func(ctx context.Context) (err error) {
+		res, err = a.svc.Unsubscribe(ctx, id)
+		return err
+	}, func(err error) {
+		delete(p.unsubbing, id)
+		a.unsubscribed(u, res, err)
+	})
+}
+
 // localDrafts is the drafts entry of an account whose server has no drafts
 // folder: drafts are local, so every account has one.
 func localDrafts(acc int64) core.View {
@@ -1298,15 +1412,16 @@ func (p *mailPage) accountLabelUnread(accID, labelID int64) int {
 	return 0
 }
 
-// listTime is a row's time: HH:mm today, then yesterday, a weekday within
-// this calendar week (from Monday), else localized date.
+// listTime is a row's time: the clock today (i18n.FormatTime), then
+// yesterday, a weekday within this calendar week (from Monday), else
+// localized date.
 func listTime(now, t time.Time) string {
 	t = t.In(now.Location())
 	y, m, d := now.Date()
 	today := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
 	switch {
 	case !t.Before(today):
-		return t.Format("15:04")
+		return i18n.FormatTime(t)
 	case !t.Before(today.AddDate(0, 0, -1)):
 		return i18n.T("mail.yesterday")
 	case !t.Before(today.AddDate(0, 0, -(int(now.Weekday())+6)%7)): // this week, from Monday
@@ -1677,6 +1792,13 @@ func (p *mailPage) listView(c *ui.Context) {
 
 			role := p.currentFolderRole()
 			for _, k := range []string{"inbox", "archive", "junk", "delete"} {
+				if k == "delete" && len(on) == 1 {
+					if id := p.unsubscribeMsgID(on[0]); id != 0 {
+						if m.Item(i18n.T("reader.unsubscribe")).Icon(menuIcon("mail-forbid")).Disabled(p.isUnsubscribing(id)).Chosen() {
+							p.unsubscribe(id)
+						}
+					}
+				}
 				if k != "delete" && role == k {
 					continue // never show current folder as target
 				}

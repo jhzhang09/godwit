@@ -38,6 +38,12 @@ func (a *App) OpenLink(link string) {
 	a.openLink(link)
 }
 
+// IsMailto reports whether link is a mailto: link (RFC 6068).
+func IsMailto(link string) bool {
+	_, err := gomail.ParseMailto(link)
+	return err == nil
+}
+
 // mailto starts a new draft from account acc (0: the default one) as the
 // link fills it (core.NewMailtoDraft), and opens it in a compose window.
 func (a *App) mailto(link string, acc int64) {

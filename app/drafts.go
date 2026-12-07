@@ -276,7 +276,7 @@ func (p *mailPage) draftBar(c *ui.Context, d core.Draft, info draftInfo) {
 	if editing {
 		sendTip = i18n.T("mail.draft.send_disabled")
 	}
-	saved := d.UpdatedAt.In(p.a.clock.Now().Location()).Format("15:04")
+	saved := i18n.FormatTime(d.UpdatedAt.In(p.a.clock.Now().Location()))
 	status := i18n.Tf("mail.draft.saved", saved)
 	if editing {
 		status = i18n.Tf("mail.draft.saved_editing", saved)

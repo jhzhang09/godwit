@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	mygoi18n "github.com/egoist/mygo/i18n"
 )
 
 func TestPseudoLocale(t *testing.T) {
@@ -294,5 +296,27 @@ func TestFormatDate(t *testing.T) {
 	SetLanguage("en-GB") // the catalog is "en", the date day-first
 	if got := FormatDate(sameYear, now); Language() != "en" || got != "01/10" {
 		t.Errorf("en-GB: Language() %q, FormatDate %q, want en, %q", Language(), got, "01/10")
+	}
+}
+
+func TestFormatTimeFollowsHourCycle(t *testing.T) {
+	pm := time.Date(2026, 10, 9, 13, 5, 0, 0, time.UTC)
+	for _, c := range []struct {
+		lang, region string
+		cycle        int
+		want         string
+	}{
+		{"en", "en-US", 0, "13:05"}, // unknown: 24 hours, as before
+		{"en", "en-US", 24, "13:05"},
+		{"en", "en-US", 12, "1:05 PM"},
+		{"zh-Hans", "en-SG", 12, "下午1:05"},
+		{"ja", "ja-JP", 12, "午後1:05"},
+		{"ko", "ko-KR", 12, "오후 1:05"},
+		{"de", "de-DE", 12, "1:05 PM"},
+	} {
+		got := formatTimeIn(pm, c.lang, mygoi18n.Region{Locale: c.region, HourCycle: c.cycle})
+		if got != c.want {
+			t.Errorf("%s/%s/%d: got %q, want %q", c.lang, c.region, c.cycle, got, c.want)
+		}
 	}
 }

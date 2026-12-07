@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"time"
 
 	"github.com/godwit-email/godwit/core"
 	"github.com/godwit-email/godwit/core/ai"
@@ -145,7 +144,6 @@ type Service interface {
 	QuickReplies(ctx context.Context, messageID int64) ([]core.QuickReply, error)
 	Reauthorize(ctx context.Context, id int64, flowID string) error
 	RecentLog() string
-	RecentSignInCodes(ctx context.Context, now time.Time) ([]core.SignInCode, error)
 	RecheckSending(ctx context.Context, id int64) (core.CheckReport, error)
 	RecognitionModelBackend(ctx context.Context) (*core.RecognitionModelBackend, error)
 	RecognitionModelError() error

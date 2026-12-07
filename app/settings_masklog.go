@@ -279,7 +279,7 @@ func (p *settingsPage) maskRequestRow(c *ui.Context, q maskRequest) {
 				}
 				per[r.Category]++
 			}
-			sub := []string{q.at.In(p.a.clock.Now().Location()).Format("15:04")}
+			sub := []string{i18n.FormatTime(q.at.In(p.a.clock.Now().Location()))}
 			var held []string
 			for _, cat := range order {
 				held = append(held, maskCategoryName(cat)+" ×"+strconv.Itoa(per[cat]))

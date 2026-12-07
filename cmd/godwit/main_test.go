@@ -376,6 +376,7 @@ func TestOpenArg(t *testing.T) {
 		{[]string{"--open=compose"}, app.OpenCompose},
 		{[]string{"-open", "account:2"}, "account:2"},
 		{[]string{"--open"}, app.OpenWindow},
+		{[]string{"mailto:lena@example.com?subject=Hi"}, app.OpenWindow}, // OnOpenURL drafts it
 	} {
 		if got := openArg(tc.args); got != tc.want {
 			t.Errorf("openArg(%q) = %q, want %q", tc.args, got, tc.want)

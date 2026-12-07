@@ -71,7 +71,11 @@ func (s *Service) mailForModelDB(ctx context.Context, id int64) (Message, error)
 		return Message{}, fmt.Errorf("message %d %w", id, errMailNotFound)
 	}
 	r := rows.Values[0]
-	m := Message{MessageSummary: scanSummary(r), Text: store.BodyString(r[msgColCount]), Truncated: store.Int(r[msgColCount+2]) != 0}
+	summary := []MessageSummary{scanSummary(r)}
+	if err := s.clearBlockedUnsubscribe(ctx, summary); err != nil {
+		return Message{}, err
+	}
+	m := Message{MessageSummary: summary[0], Text: store.BodyString(r[msgColCount]), Truncated: store.Int(r[msgColCount+2]) != 0}
 	if raw := store.BodyString(r[msgColCount+1]); raw != "" {
 		m.HTML, _, _ = gomail.Sanitize(raw, nil, false)
 	}

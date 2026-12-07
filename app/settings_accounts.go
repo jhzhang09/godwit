@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -675,6 +676,22 @@ func (p *settingsPage) accountView(c *ui.Context, acc core.Account) {
 		}),
 	}
 	if !isArchive(acc) { // never the default
+		basic = append(basic, func() {
+			on := !a.settings.NotifyNewMailDisabledAccounts[acc.ID]
+			if kit.FieldWith(c, kit.FieldOpts{Horizontal: true, Switch: &on}, i18n.T("settings.notify_new_mail"), "", "", nil).Changed() {
+				st := a.settings
+				st.NotifyNewMailDisabledAccounts = maps.Clone(st.NotifyNewMailDisabledAccounts)
+				if st.NotifyNewMailDisabledAccounts == nil {
+					st.NotifyNewMailDisabledAccounts = map[int64]bool{}
+				}
+				if on {
+					delete(st.NotifyNewMailDisabledAccounts, acc.ID)
+				} else {
+					st.NotifyNewMailDisabledAccounts[acc.ID] = true
+				}
+				a.changeSettings(st)
+			}
+		})
 		basic = append(basic, func() {
 			on := acc.IsDefault
 			if kit.FieldWith(c, kit.FieldOpts{Horizontal: true, Switch: &on, Disabled: acc.IsDefault || acc.ReceiveOnly}, i18n.T("settings.account.make_default"), i18n.T("settings.account.make_default.help"), "", nil).Changed() && !acc.IsDefault && !acc.ReceiveOnly {

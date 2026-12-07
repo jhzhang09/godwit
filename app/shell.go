@@ -462,6 +462,7 @@ func (a *App) View(c *ui.Context) {
 	a.closeDialog(c)
 	a.mail.emptyFolderDialog(c)
 	a.mail.nameDialogView(c)
+	a.mail.unsubscribeDialog(c)
 	a.mail.reader.egressDialog(c)
 	a.mail.reader.unsubscribeDialog(c)
 	a.mail.reader.attachmentConflictDialog(c)

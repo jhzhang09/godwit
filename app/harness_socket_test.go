@@ -129,3 +129,16 @@ func TestAppOpenComposeBeforeLoad(t *testing.T) {
 	h.app.Open(OpenCompose)
 	h.composeOpened(0)
 }
+
+// A mailto: link a launch passes (Godwit as the system's mail app) opens a
+// draft it fills, once the accounts have loaded.
+func TestAppOpenMailtoBeforeLoad(t *testing.T) {
+	h, acc := withAccount(t)
+	h.dropUI()
+	h.connectUI()
+	h.app.Open("mailto:lena@example.com?cc=max@example.com&subject=Hello&body=Hi%20Lena")
+	d := h.draft(h.composeOpened(0))
+	if d.AccountID != acc.ID || !slices.Equal(d.To, []string{"lena@example.com"}) || !slices.Equal(d.Cc, []string{"max@example.com"}) || d.Subject != "Hello" {
+		t.Fatalf("draft %+v", d)
+	}
+}

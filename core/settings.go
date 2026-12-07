@@ -39,7 +39,9 @@ type Settings struct {
 	// when the window comes back, or BackgroundSyncAll.
 	BackgroundSync               string
 	NotifyNewMail, NotifyPreview bool
-	QuickReplies, ThreadView     bool
+	// NotifyNewMailDisabledAccounts contains accounts muted independently of the master switch.
+	NotifyNewMailDisabledAccounts map[int64]bool `json:",omitempty"`
+	QuickReplies, ThreadView      bool
 	// SummaryMode is 邮件总结: SummaryOff (the default; "" too), SummaryOpen
 	// (as mail opens) or SummaryArrive (收到就总结: new unreplied mail too, in
 	// the background, while SummaryOnArrival lets it be chosen).

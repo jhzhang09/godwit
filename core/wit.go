@@ -959,6 +959,9 @@ func (s *Service) mailWith(ctx context.Context, accountID int64, addr string, n 
 			break
 		}
 	}
+	if err := s.clearBlockedUnsubscribe(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
