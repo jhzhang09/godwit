@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -171,7 +172,42 @@ func (s *Service) QuoteShown(ctx context.Context, draftID int64, block string) (
 	if err != nil {
 		return "", err
 	}
-	return s.inlineCIDMap(ctx, draftID, clean, maxRPCInlineRawBytes)
+	out, err := s.inlineCIDMap(ctx, draftID, clean, maxRPCInlineRawBytes)
+	if err != nil {
+		return "", err
+	}
+	rem := mail.CIDs(out)
+	if len(rem) == 0 || draftID <= 0 {
+		return out, nil
+	}
+	files, err := s.DraftImageFiles(ctx, draftID, rem)
+	if err != nil {
+		return "", err
+	}
+	if len(files) == 0 {
+		return out, nil
+	}
+	byCID := make(map[string]InlineImage, len(files))
+	for _, f := range files {
+		byCID[f.CID] = f
+	}
+	used := 0
+	return mail.ReplaceImages(out, func(src string) string {
+		if !strings.HasPrefix(src, "cid:") {
+			return src
+		}
+		id := strings.TrimPrefix(src, "cid:")
+		img, ok := byCID[id]
+		if !ok {
+			return src
+		}
+		data, rerr := os.ReadFile(img.Path)
+		if rerr != nil || (maxRPCInlineRawBytes > 0 && used+len(data) > maxRPCInlineRawBytes) {
+			return ""
+		}
+		used += len(data)
+		return "data:" + img.ContentType + ";base64," + base64.StdEncoding.EncodeToString(data)
+	}), nil
 }
 
 // DraftInlineImageURL validates raw image bytes, strips EXIF/metadata, and

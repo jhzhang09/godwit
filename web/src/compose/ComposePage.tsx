@@ -23,7 +23,6 @@ import {
   type WitEvent,
   type WitHistory,
 } from "@/mygo";
-import { brightness, type Color, parse } from "@/reader/dark";
 import { type T, timeZone, useT } from "@/shared/i18n";
 import { material } from "@/shared/material";
 import { applyTheme, type Theme } from "@/shared/theme";
@@ -278,88 +277,6 @@ const fmt = (d: Date) =>
 /** The read-only signature: Go's sanitized HTML (core.SignatureShown), "" for none. */
 const sigOf = (s: { signatureHtml: string }) => s.signatureHtml;
 
-function parseOpaqueColor(value: string): Color | null {
-  const c = parse(value.trim());
-  return c && c[3] >= 0.1 ? c : null;
-}
-
-/** The read-only quoted mail: Go's sanitized HTML (core.QuoteShown), links inert, dark-mode readable. */
-function QuotePreview({ html }: { html: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const root = ref.current;
-    if (!root) return;
-    const onClick = (e: MouseEvent) => {
-      if ((e.target as HTMLElement | null)?.closest("a")) e.preventDefault();
-    };
-    root.addEventListener("click", onClick);
-    return () => root.removeEventListener("click", onClick);
-  }, []);
-
-  useLayoutEffect(() => {
-    const root = ref.current;
-    if (!root || !html) return;
-    const originals = new Map<HTMLElement, string | null>();
-    const restore = () => {
-      for (const [el, style] of originals) {
-        if (style === null) el.removeAttribute("style");
-        else el.setAttribute("style", style);
-      }
-      originals.clear();
-    };
-    const update = () => {
-      restore();
-      if (!document.documentElement.classList.contains("dark")) return;
-      const updates: Array<[HTMLElement, string]> = [];
-      for (const el of root.querySelectorAll<HTMLElement>("*")) {
-        if (el.style.color === "" && !el.hasAttribute("color")) continue;
-        const fg =
-          parse(getComputedStyle(el).color) ??
-          parse(el.style.color || el.getAttribute("color") || "");
-        if (!fg || fg[3] <= 0) continue;
-        const b = brightness(fg);
-        if (b >= 110) continue;
-        let onLight = false;
-        for (let cur: HTMLElement | null = el; cur; cur = cur === root ? null : cur.parentElement) {
-          const bg =
-            parseOpaqueColor(getComputedStyle(cur).backgroundColor) ??
-            parseOpaqueColor(cur.style.backgroundColor || cur.getAttribute("bgcolor") || "");
-          if (bg) {
-            onLight = brightness(bg) >= 128;
-            break;
-          }
-        }
-        if (onLight) continue;
-        const t = Math.max(0.55, (195 - b) / (255 - b));
-        const lifted = `rgb(${Math.round(fg[0] + (255 - fg[0]) * t)}, ${Math.round(fg[1] + (255 - fg[1]) * t)}, ${Math.round(fg[2] + (255 - fg[2]) * t)})`;
-        updates.push([el, lifted]);
-      }
-      for (const [el, color] of updates) {
-        if (!originals.has(el)) originals.set(el, el.getAttribute("style"));
-        el.style.setProperty("color", color, "important");
-      }
-    };
-    update();
-    const observer = new MutationObserver(update);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    return () => {
-      observer.disconnect();
-      restore();
-    };
-  }, [html]);
-
-  return (
-    <div
-      ref={ref}
-      data-slot="quote-preview"
-      className="mt-2 overflow-x-auto text-sm leading-[1.5] text-foreground [&_a]:text-[#0b57d0] dark:[&_a]:text-[#8ab4f8] [&_a]:underline [&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-[rgba(127,127,127,0.28)] [&_blockquote]:pl-3 [&_hr]:my-2 [&_hr]:border-t [&_hr]:border-border [&_img]:h-auto [&_img]:max-w-full [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-[1em] [&_table]:max-w-full [&_ul]:list-disc [&_ul]:pl-6"
-      // biome-ignore lint/security/noDangerouslySetInnerHtml: Go sanitized it (QuoteShown) before inlining its images
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
-  );
-}
-
 const editOf = (s: ComposeEdit): ComposeEdit => ({
   to: s.to,
   cc: s.cc,
@@ -411,6 +328,43 @@ function AdjustInput({
   );
 }
 
+/**
+ * The page's colour scheme and text colour as applyTheme set them, following them: the quote's
+ * iframe inherits neither, so its srcdoc gets them (a value goes in only if it can't leave its
+ * declaration).
+ */
+const pageColors = () => {
+  const root = document.documentElement;
+  const fg = getComputedStyle(root).getPropertyValue("--foreground").trim();
+  return {
+    scheme: root.classList.contains("dark") ? ("dark" as const) : ("light" as const),
+    fg: /^[#\w\s(),.%/+-]+$/.test(fg) ? fg : "CanvasText",
+  };
+};
+
+/**
+ * Whether the sanitized quote sets its own text or background colours. A dark page's light text
+ * would meet those unadapted (white on a receipt's white table), and the sandboxed frame can't be
+ * adapted like the reader's, so such a quote is shown on a light canvas instead.
+ */
+const authoredColors = (html: string) =>
+  /\bbgcolor\s*=|\b(?:color|background(?:-color|-image)?)\s*:/i.test(html);
+
+function usePageColors(): { scheme: "light" | "dark"; fg: string } {
+  const [colors, setColors] = useState(pageColors);
+  useEffect(() => {
+    const mo = new MutationObserver(() =>
+      setColors((c) => {
+        const n = pageColors();
+        return n.scheme === c.scheme && n.fg === c.fg ? c : n;
+      }),
+    );
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
+    return () => mo.disconnect();
+  }, []);
+  return colors;
+}
+
 function Compose({
   state,
   saver,
@@ -444,6 +398,11 @@ function Compose({
   const [quote, setQuote] = useState(state.quote);
   const [quoteHtml, setQuoteHtml] = useState(state.quoteHtml ?? "");
   const [showQuote, setShowQuote] = useState(false);
+  const quoteColors = usePageColors();
+  const quoteCanvas =
+    quoteColors.scheme === "dark" && authoredColors(quoteHtml)
+      ? { scheme: "light", fg: "#000", bg: "#fff" }
+      : { ...quoteColors, bg: "transparent" };
   const [attachments, setAttachments] = useState<Attachment[]>(state.attachments);
   const [smime, setSmime] = useState<ComposeSMIME | undefined>(state.smime);
   const [smimeLoading, setSmimeLoading] = useState(false);
@@ -594,7 +553,7 @@ function Compose({
       setFromProgram(l.fromProgram);
       setSignature(sigOf(l));
       setQuote(l.quote);
-      if ("quoteHtml" in l) setQuoteHtml(l.quoteHtml ?? "");
+      setQuoteHtml(l.quoteHtml ?? "");
       setAttachments(l.attachments);
       if (l.smime) {
         ++smimeSeq.current;
@@ -1189,7 +1148,13 @@ function Compose({
           </Button>
           {showQuote &&
             (quoteHtml ? (
-              <QuotePreview html={quoteHtml} />
+              <iframe
+                title={t("compose.quote.show")}
+                sandbox=""
+                className="mt-2 h-80 w-full border-l-2 pl-3"
+                style={{ colorScheme: quoteCanvas.scheme }} // as the srcdoc's, else the canvas is opaque
+                srcDoc={`<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><style>html{color-scheme:${quoteCanvas.scheme};color:${quoteCanvas.fg};background:${quoteCanvas.bg}}</style></head><body>${quoteHtml}</body></html>`}
+              />
             ) : (
               <div className="mt-2 whitespace-pre-wrap border-l-2 pl-3">{quote}</div>
             ))}

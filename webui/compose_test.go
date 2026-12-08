@@ -340,6 +340,30 @@ func TestComposeLoadRichBody(t *testing.T) {
 	assert.Equal(t, []Attachment{}, st.Attachments)
 }
 
+func TestComposeSavePreservesStyledQuote(t *testing.T) {
+	f := newFixture(t)
+	d := f.replyDraft(t)
+	_, _, sig := splitOf(d.HTML)
+	quote := mail.QuoteHTMLIn(&mail.Parsed{From: "sender@example.org", HTML: `<style>p{font-size:28px;color:#123456;font-weight:bold}</style><p>quoted</p>`}, "en")
+	d.HTML = mail.JoinDraft("<p>original</p>", `<blockquote data-godwit="quote" style="margin:0;padding:0;border:0">`+quote+`</blockquote>`, sig)
+	d, err := f.e.Svc.SaveDraft(t.Context(), d)
+	require.NoError(t, err)
+	_, quote, _ = splitOf(d.HTML)
+	require.Contains(t, quote, "font-size: 28px")
+	require.Contains(t, quote, "color: #123456")
+	require.Contains(t, quote, "font-weight: bold")
+	f.c.Attach(1, d.ID)
+	st, err := f.page.Load(f.ctx(1))
+	require.NoError(t, err)
+	assert.NotContains(t, st.Body, "quoted")
+	assert.Contains(t, st.Quote, "quoted")
+	_, err = f.page.Save(f.ctx(1), ComposeEdit{Body: "<p>edited</p>", Revision: st.Revision})
+	require.NoError(t, err)
+	body, savedQuote, _ := splitOf(f.stored(t, d.ID).HTML)
+	assert.Equal(t, "<p>edited</p>", body)
+	assert.Equal(t, quote, savedQuote)
+}
+
 func TestComposeSaveRichBody(t *testing.T) {
 	f := newFixture(t)
 	d := f.replyDraft(t)

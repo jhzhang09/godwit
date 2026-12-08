@@ -141,9 +141,10 @@ func (s *Service) NewDraft(ctx context.Context, accountID int64, mode string, so
 	if err := s.auditMCPDraft(ctx, "NewDraft", sourceMessageID, s.newDraftFound(ctx), accountID, sourceMessageID, sourceMessageID); err != nil {
 		return Draft{}, err
 	}
-	// Resolve the source message and its inline images before locking sigMu so
-	// IMAP fetches never block signature operations.
-	src, err := s.prepareDraftSource(ctx, accountID, mode, sourceMessageID, true)
+	// Resolve the source message before locking sigMu so signature operations
+	// never block on quote preparation; quoted inline images are copied by
+	// copyQuoteImages after the draft row exists.
+	src, err := s.prepareDraftSource(ctx, accountID, mode, sourceMessageID, false)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -162,6 +163,9 @@ func (s *Service) NewDraft(ctx context.Context, accountID int64, mode string, so
 		return Draft{}, err
 	}
 	if mode == "reply" || mode == "reply_all" || mode == "forward" {
+		if _, err := s.copyQuoteImages(ctx, d, accountID); err != nil {
+			return Draft{}, errors.Join(err, s.deleteDraft(context.WithoutCancel(ctx), d.ID))
+		}
 		if err := s.adoptSimpleLoginReply(ctx, d.ID, sourceMessageID); err != nil {
 			return Draft{}, errors.Join(err, s.deleteDraft(context.WithoutCancel(ctx), d.ID))
 		}

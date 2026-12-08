@@ -105,12 +105,23 @@ func QuoteHTML(orig *Parsed) string { return QuoteHTMLIn(orig, "") }
 
 // QuoteHTMLIn formats QuoteHTML with the attribution line in lang ("" or zh-Hans defaults to Simplified Chinese).
 func QuoteHTMLIn(orig *Parsed, lang string) string {
-	return QuoteHTMLInStyle(orig, lang, QuoteStyleIndented)
+	return QuoteHTMLInStyleWithCIDs(orig, lang, QuoteStyleIndented, nil)
 }
 
 // QuoteHTMLInStyle formats QuoteHTML in lang using style (QuoteStyleIndented or QuoteStyleOutlook).
 func QuoteHTMLInStyle(orig *Parsed, lang, style string) string {
-	body := StripMarkers(SanitizeCompose(InlineQuoteCSS(orig.HTML))) // the quoted mail's own markers are content
+	return QuoteHTMLInStyleWithCIDs(orig, lang, style, nil)
+}
+
+// QuoteHTMLInWithCIDs keeps only the explicitly supplied, draft-owned images.
+func QuoteHTMLInWithCIDs(orig *Parsed, lang string, cids map[string]bool) string {
+	return QuoteHTMLInStyleWithCIDs(orig, lang, QuoteStyleIndented, cids)
+}
+
+// QuoteHTMLInStyleWithCIDs formats QuoteHTML in lang using style, keeping only
+// the explicitly supplied, draft-owned images.
+func QuoteHTMLInStyleWithCIDs(orig *Parsed, lang, style string, cids map[string]bool) string {
+	body := StripMarkers(SanitizeDraft(InlineStyles(orig.HTML), cids)) // the quoted mail's own markers are content
 	if orig.HTML == "" {
 		body = strings.ReplaceAll(html.EscapeString(strings.ReplaceAll(orig.Text, "\r\n", "\n")), "\n", "<br>")
 	}

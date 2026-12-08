@@ -44,7 +44,9 @@ var mcpMethods = map[string]bool{
 }
 
 // mcpDraftModes are the NewDraft modes the mcp role may use; forward is not
-// one, since it copies (and may download) the source's attachments.
+// one, since it copies (and may download) the source's attachments. A reply
+// copies the quoted mail's inline images only when they are already on this
+// device: for the mcp role core never downloads them.
 var mcpDraftModes = map[string]bool{"new": true, "reply": true, "reply_all": true}
 
 // MCPAllowed reports whether the mcp role may call method with params.

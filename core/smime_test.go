@@ -886,7 +886,7 @@ func TestSMIMEReplyQuotesDecryptedBodyAndInlineImages(t *testing.T) {
 	assert.Contains(t, d.HTML, "color: #2b579a")
 	cids := gomail.CIDs(d.HTML)
 	require.Len(t, cids, 1)
-	assert.True(t, strings.HasPrefix(cids[0], "quote-"))
+	assert.True(t, strings.HasPrefix(cids[0], "img-"), cids[0])
 
 	d.HTML = "<p>Acknowledged</p>" + d.HTML
 	d, err = e.s.SaveDraft(uiCtx, d)

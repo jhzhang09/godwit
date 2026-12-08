@@ -1082,7 +1082,7 @@ func TestReplyPreservesFormattingAndInlineImages(t *testing.T) {
 	cids := mail.CIDs(d.HTML)
 	require.Len(t, cids, 2)
 	for _, cid := range cids {
-		assert.True(t, strings.HasPrefix(cid, "quote-"), cid)
+		assert.True(t, strings.HasPrefix(cid, "img-"), cid)
 	}
 
 	// SaveDraft, SetDraftAccount, and GetDraft keep formatting and quote images.
@@ -1103,16 +1103,16 @@ func TestReplyPreservesFormattingAndInlineImages(t *testing.T) {
 	assert.NotContains(t, shownQuote, "data-godwit")
 	assert.Contains(t, shownQuote, "微软雅黑")
 
-	shownDraft, err := e.s.InlineDraftImages(bg, d.ID, d.HTML)
+	files, err := e.s.DraftImageFiles(bg, d.ID, cids)
 	require.NoError(t, err)
-	assert.Contains(t, shownDraft, "data:image/png;base64,")
+	assert.Len(t, files, 2)
 
-	// DeleteDraft cascades and clears draft_images.
+	// DeleteDraft cascades and clears draft_attachments for quote images.
 	d2, err := e.s.NewDraft(bg, e.acc.ID, "reply", srcID)
 	require.NoError(t, err)
-	require.NotEmpty(t, e.rows(t, "SELECT cid FROM draft_images WHERE draft_id = ?", d2.ID))
+	require.NotEmpty(t, e.rows(t, "SELECT cid FROM draft_attachments WHERE draft_id = ? AND cid IS NOT NULL", d2.ID))
 	require.NoError(t, e.s.DeleteDraft(bg, d2.ID))
-	assert.Empty(t, e.rows(t, "SELECT cid FROM draft_images WHERE draft_id = ?", d2.ID))
+	assert.Empty(t, e.rows(t, "SELECT cid FROM draft_attachments WHERE draft_id = ? AND cid IS NOT NULL", d2.ID))
 
 	// Switch back to e.acc so Send delivers through e.smtp, then inspect the sent email.
 	d, err = e.s.SetDraftAccount(bg, d.ID, e.acc.ID, d.Revision)

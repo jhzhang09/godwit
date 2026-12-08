@@ -300,7 +300,8 @@ func (s *Service) SendAcknowledgedRevision(ctx context.Context, draftID, revisio
 }
 
 // DeleteDraftIfEmpty deletes the draft, as DeleteDraft, if it is still at
-// revision and holds nothing the user added: no attachments, no text
+// revision and holds nothing the user added: no attachments (but the images
+// its quote came with), no text
 // outside the quote and the signature, and the addresses and subject a new
 // draft of its mode starts with (none for a new one; a reply's own). A
 // draft with a send time (taken back from the outbox) is never empty. A
@@ -331,9 +332,16 @@ func (s *Service) DeleteDraftIfEmpty(ctx context.Context, id, revision int64) (d
 	if len(busy.Values) > 0 {
 		return false, nil
 	}
-	ed, _, _ := mail.SplitDraft(d.HTML)
-	if d.Revision != revision || !d.ScheduledFor.IsZero() || len(d.Attachments) > 0 || strings.TrimSpace(mail.HTMLToText(ed)) != "" { // TrimSpace trims U+00A0 too
+	ed, quote, _ := mail.SplitDraft(d.HTML)
+	if d.Revision != revision || !d.ScheduledFor.IsZero() || strings.TrimSpace(mail.HTMLToText(ed)) != "" { // TrimSpace trims U+00A0 too
 		return false, nil
+	}
+	quoted, written := mail.CIDs(quote), mail.CIDs(ed)
+	for _, a := range d.Attachments {
+		// An image only the read-only quote shows came with the reply (copyQuoteImages), not from the user.
+		if a.ContentID == "" || !slices.Contains(quoted, a.ContentID) || slices.Contains(written, a.ContentID) {
+			return false, nil
+		}
 	}
 	from := d.AccountID
 	if d.SourceMessageID != 0 { // a receive-only account's mail was answered from another (buildDraft): rebuild it the same way

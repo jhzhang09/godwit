@@ -497,7 +497,7 @@ type simpleSel struct {
 	child   bool
 }
 
-type inlineRule struct {
+type quoteInlineRule struct {
 	chain                       []simpleSel
 	ids, classes, tags, order int
 	decls                       []cssDecl
@@ -541,7 +541,7 @@ func InlineQuoteCSS(src string) string {
 			n.Parent.RemoveChild(n)
 		}
 	}
-	var rules []inlineRule
+	var rules []quoteInlineRule
 	ruleCount := 0
 	for _, text := range sheets {
 		if len(text) > maxCSSBytes {
@@ -574,7 +574,7 @@ func InlineQuoteCSS(src string) string {
 				if !ok {
 					continue
 				}
-				rules = append(rules, inlineRule{
+				rules = append(rules, quoteInlineRule{
 					chain:   chain,
 					ids:     ids,
 					classes: classes,
@@ -592,7 +592,7 @@ func InlineQuoteCSS(src string) string {
 		if n.Type != html.ElementNode || n.DataAtom == atom.Script || n.DataAtom == atom.Style {
 			return
 		}
-		var matched []inlineRule
+		var matched []quoteInlineRule
 		for _, r := range rules {
 			if matchChain(n, r.chain) {
 				matched = append(matched, r)
@@ -601,7 +601,7 @@ func InlineQuoteCSS(src string) string {
 		if len(matched) == 0 {
 			return
 		}
-		slices.SortStableFunc(matched, func(a, b inlineRule) int {
+		slices.SortStableFunc(matched, func(a, b quoteInlineRule) int {
 			return cmp.Or(
 				cmp.Compare(a.ids, b.ids),
 				cmp.Compare(a.classes, b.classes),

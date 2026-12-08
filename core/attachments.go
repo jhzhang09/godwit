@@ -222,6 +222,10 @@ type attachmentFetcher struct {
 
 	dialFails int // in a row
 	dialErr   error
+
+	// cacheOnly serves only parts already on this device: get never dials
+	// the account's server (an mcp caller may not download attachments).
+	cacheOnly bool
 }
 
 // downloadConn is a signed-in receiving session.
@@ -230,6 +234,9 @@ type downloadConn struct {
 	recv    backend.Receiver
 	release func()
 }
+
+// errNotCached is a cacheOnly fetcher's answer for a part not on this device.
+var errNotCached = errors.New("attachment not on this device")
 
 func (s *Service) newAttachmentFetcher(ctx context.Context) *attachmentFetcher {
 	return &attachmentFetcher{s: s, ctx: ctx}
@@ -275,6 +282,9 @@ func (f *attachmentFetcher) get(id int64) (string, AttachmentInfo, error) {
 	}
 	if p, ok, err := s.cached(f.ctx, a); ok || err != nil {
 		return p, a.info, err
+	}
+	if f.cacheOnly {
+		return "", a.info, errNotCached
 	}
 	unlock, err := s.acquireAccount(f.ctx, a.accountID)
 	if err != nil {
