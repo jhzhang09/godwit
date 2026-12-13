@@ -11,6 +11,7 @@ import (
 	"github.com/godwit-email/godwit/core"
 	"github.com/godwit-email/godwit/core/coretest"
 	"github.com/godwit-email/godwit/internal/i18n"
+	"github.com/godwit-email/godwit/internal/live"
 )
 
 func TestSidebarFolders(t *testing.T) {
@@ -106,12 +107,13 @@ func TestSidebarFolderTree(t *testing.T) {
 	}
 	h.click("Projects")
 	h.until("Projects unfolded", func() bool { return h.tt.HasText("Contracts") })
-	// The sidebar's foot (Settings, sync status) leaves its list room for fewer rows: scroll it until the row shows.
-	for range 10 {
-		if r, ok := h.tt.Find("Contracts"); ok && r.H > 0 {
+	// The sidebar's foot (Settings, sync status) leaves its list room for fewer rows: scroll it until the row shows above it.
+	for range 20 {
+		set, hasSet := h.tt.Find("设置")
+		if r, ok := h.tt.Find("Contracts"); ok && r.H > 0 && (!hasSet || r.Y+r.H <= set.Y) {
 			break
 		}
-		h.tt.Scroll(100, 400, 0, 30)
+		h.tt.Scroll(ui.Point{X: 100, Y: 400}, 0, 30)
 		h.tt.Frame()
 	}
 	h.click("Contracts")
@@ -150,13 +152,14 @@ func TestSidebarSpacingAndLevel2Height(t *testing.T) {
 	st.SidebarOrder = "views,accounts,labels"
 	st.SidebarAccountsOpen = map[int64]bool{acc.ID: false}
 	h.app.changeSettings(st)
+	live.Bump()
 	h.until("reordered sections", func() bool {
 		h.tt.Frame()
 		return h.tt.HasText(i18n.T("mail.accounts")) && h.tt.HasText("标签")
 	})
 
 	// Level-2 inbox account row matches level-1 row height (32px).
-	accInbox, ok := h.tt.Access(acc.Email + " · 收件箱")
+	accInbox, ok := h.tt.AccessNamed(acc.Email + " · 收件箱")
 	if !ok {
 		t.Fatal("missing nested inbox row")
 	}
@@ -165,7 +168,7 @@ func TestSidebarSpacingAndLevel2Height(t *testing.T) {
 	}
 
 	// Section gap between Accounts' last row and Labels header is >= 14px.
-	otherAcc, ok := h.tt.Access(acc.Email + " · " + i18n.T("mail.accounts"))
+	otherAcc, ok := h.tt.AccessNamed(acc.Email + " · " + i18n.T("mail.accounts"))
 	if !ok {
 		t.Fatal("missing account row under Accounts")
 	}
@@ -258,7 +261,7 @@ func (h *harness) dragMail(fromText, toLabel string) {
 	}
 	if !findTarget() {
 		for range 20 {
-			h.tt.Scroll(100, 400, 0, 60)
+			h.tt.Scroll(ui.Point{X: 100, Y: 400}, 0, 60)
 			h.tt.Frame()
 			if findTarget() {
 				break
@@ -267,7 +270,7 @@ func (h *harness) dragMail(fromText, toLabel string) {
 	}
 	if to.H == 0 {
 		for range 20 {
-			h.tt.Scroll(100, 400, 0, -60)
+			h.tt.Scroll(ui.Point{X: 100, Y: 400}, 0, -60)
 			h.tt.Frame()
 			if findTarget() {
 				break
@@ -283,12 +286,12 @@ func (h *harness) dragMail(fromText, toLabel string) {
 	}
 	fx, fy := from.X+from.W/2, from.Y+from.H/2
 	tx, ty := to.X+to.W/2, to.Y+to.H/2
-	h.tt.Move(fx, fy)
-	h.tt.Press(fx, fy)
-	h.tt.Move(fx-10, fy)
-	h.tt.Move(tx, ty)
+	h.tt.MoveTo(ui.Point{X: fx, Y: fy})
+	h.tt.Press(ui.Point{X: fx, Y: fy}, 0)
+	h.tt.MoveTo(ui.Point{X: fx - 10, Y: fy})
+	h.tt.MoveTo(ui.Point{X: tx, Y: ty})
 	h.tt.Frame()
-	h.tt.Release(tx, ty)
+	h.tt.Release(ui.Point{X: tx, Y: ty})
 	h.tt.Frame()
 }
 
@@ -442,7 +445,7 @@ func TestMailDragRejectsInvalidTargets(t *testing.T) {
 	// Unfold Bob's account so BobWork is visible in the sidebar.
 	h.click(bob.Email + " · " + i18n.T("mail.accounts"))
 	h.until("BobWork visible", func() bool {
-		h.tt.Scroll(100, 400, 0, 60)
+		h.tt.Scroll(ui.Point{X: 100, Y: 400}, 0, 60)
 		h.tt.Frame()
 		r, ok := h.tt.Find("BobWork")
 		return ok && r.H > 0
@@ -607,6 +610,7 @@ func TestMailDragStarredThreadKeepsSentReplyInSent(t *testing.T) {
 
 	// Star the whole thread (flags both the Inbox message and the Sent reply).
 	h.app.mail.batch("star", []mailItem{h.items()[0]})
+	live.Bump()
 	h.click(i18n.T("mail.unified.starred"))
 	h.waitMail("StarThread in Starred", func() bool {
 		return h.app.route.View.Unified == "starred" && h.tt.HasText("StarThread")
@@ -654,14 +658,14 @@ func (h *harness) findSidebar(label string) ui.Rect {
 		return r
 	}
 	for range 20 {
-		h.tt.Scroll(100, 400, 0, 60)
+		h.tt.Scroll(ui.Point{X: 100, Y: 400}, 0, 60)
 		h.tt.Frame()
 		if r, ok := h.tt.Find(label); ok && r.H > 0 {
 			return r
 		}
 	}
 	for range 20 {
-		h.tt.Scroll(100, 400, 0, -60)
+		h.tt.Scroll(ui.Point{X: 100, Y: 400}, 0, -60)
 		h.tt.Frame()
 		if r, ok := h.tt.Find(label); ok && r.H > 0 {
 			return r
@@ -681,9 +685,9 @@ func (h *harness) startDragMail(fromText string) {
 		h.t.Fatalf("mail row %q not found: %q", fromText, h.tt.Texts())
 	}
 	fx, fy := from.X+from.W/2, from.Y+from.H/2
-	h.tt.Move(fx, fy)
-	h.tt.Press(fx, fy)
-	h.tt.Move(fx-10, fy)
+	h.tt.MoveTo(ui.Point{X: fx, Y: fy})
+	h.tt.Press(ui.Point{X: fx, Y: fy}, 0)
+	h.tt.MoveTo(ui.Point{X: fx - 10, Y: fy})
 	h.tt.Frame()
 }
 
@@ -712,7 +716,7 @@ func TestMailDragSpringOpenFolderAndCloseOnLeave(t *testing.T) {
 	// Start dragging SpringMsg and hover over collapsed Projects.
 	h.startDragMail("SpringMsg")
 	proj := h.findSidebar("Projects")
-	h.tt.Move(proj.X+proj.W/2, proj.Y+proj.H/2)
+	h.tt.MoveTo(ui.Point{X: proj.X + proj.W/2, Y: proj.Y + proj.H/2})
 	h.tt.Frame()
 	h.advance(springOpenDelay)
 	h.until("Projects sprang open", func() bool {
@@ -722,7 +726,7 @@ func TestMailDragSpringOpenFolderAndCloseOnLeave(t *testing.T) {
 
 	// Move onto child folder Expenses: Projects must stay open past springCloseDelay.
 	exp := h.findSidebar("Expenses")
-	h.tt.Move(exp.X+exp.W/2, exp.Y+exp.H/2)
+	h.tt.MoveTo(ui.Point{X: exp.X + exp.W/2, Y: exp.Y + exp.H/2})
 	h.tt.Frame()
 	h.advance(springCloseDelay * 2)
 	h.tt.Frame()
@@ -732,7 +736,7 @@ func TestMailDragSpringOpenFolderAndCloseOnLeave(t *testing.T) {
 
 	// Move off Projects and its children onto All Inboxes: Projects springs closed.
 	allIn := h.findSidebar(i18n.T("mail.unified.inbox"))
-	h.tt.Move(allIn.X+allIn.W/2, allIn.Y+allIn.H/2)
+	h.tt.MoveTo(ui.Point{X: allIn.X + allIn.W/2, Y: allIn.Y + allIn.H/2})
 	h.tt.Frame()
 	h.advance(springCloseDelay)
 	h.until("Projects sprang closed after leaving", func() bool {
@@ -742,7 +746,7 @@ func TestMailDragSpringOpenFolderAndCloseOnLeave(t *testing.T) {
 
 	// Hover Projects again, spring it open, then drop onto Expenses: moves and closes.
 	proj = h.findSidebar("Projects")
-	h.tt.Move(proj.X+proj.W/2, proj.Y+proj.H/2)
+	h.tt.MoveTo(ui.Point{X: proj.X + proj.W/2, Y: proj.Y + proj.H/2})
 	h.tt.Frame()
 	h.advance(springOpenDelay)
 	h.until("Projects sprang open again", func() bool {
@@ -751,9 +755,9 @@ func TestMailDragSpringOpenFolderAndCloseOnLeave(t *testing.T) {
 	})
 	exp = h.findSidebar("Expenses")
 	tx, ty := exp.X+exp.W/2, exp.Y+exp.H/2
-	h.tt.Move(tx, ty)
+	h.tt.MoveTo(ui.Point{X: tx, Y: ty})
 	h.tt.Frame()
-	h.tt.Release(tx, ty)
+	h.tt.Release(ui.Point{X: tx, Y: ty})
 	h.tt.Frame()
 
 	inbox := h.folderOf(acc, "inbox")
@@ -777,6 +781,7 @@ func TestMailDragSpringOpenFolderAndCloseOnLeave(t *testing.T) {
 // dropping, and does not overwrite Settings.SidebarAccountsOpen.
 func TestMailDragSpringOpenAccountAndCloseWithoutSaving(t *testing.T) {
 	h, accs := mailHarness(t, nil, "alice@example.com", "bob@example.com")
+	h.resize(1280, 1000) // Bob's folders, sprung open, clear of the sidebar's foot
 	alice, bob := accs[0], accs[1]
 	if err := h.env.IMAP(bob.ID).User.Create("BobWork", nil); err != nil {
 		t.Fatal(err)
@@ -798,20 +803,20 @@ func TestMailDragSpringOpenAccountAndCloseWithoutSaving(t *testing.T) {
 	// Dragging Alice's mail over Bob's collapsed row must NOT spring Bob open.
 	h.startDragMail("AliceMail")
 	bobRow := h.findSidebar(bobRowLabel)
-	h.tt.Move(bobRow.X+bobRow.W/2, bobRow.Y+bobRow.H/2)
+	h.tt.MoveTo(ui.Point{X: bobRow.X + bobRow.W/2, Y: bobRow.Y + bobRow.H/2})
 	h.tt.Frame()
 	h.advance(springOpenDelay * 2)
 	h.tt.Frame()
 	if *h.app.mail.accountOpen(bob.ID) {
 		t.Fatal("Bob's account sprang open for Alice's mail")
 	}
-	h.tt.Release(bobRow.X+bobRow.W/2, bobRow.Y+bobRow.H/2)
+	h.tt.Release(ui.Point{X: bobRow.X + bobRow.W/2, Y: bobRow.Y + bobRow.H/2})
 	h.tt.Frame()
 
 	// Dragging Bob's mail over Bob's collapsed row springs Bob open.
 	h.startDragMail("BobMail")
 	bobRow = h.findSidebar(bobRowLabel)
-	h.tt.Move(bobRow.X+bobRow.W/2, bobRow.Y+bobRow.H/2)
+	h.tt.MoveTo(ui.Point{X: bobRow.X + bobRow.W/2, Y: bobRow.Y + bobRow.H/2})
 	h.tt.Frame()
 	h.advance(springOpenDelay)
 	h.until("Bob sprang open", func() bool {
@@ -821,7 +826,7 @@ func TestMailDragSpringOpenAccountAndCloseWithoutSaving(t *testing.T) {
 
 	// Moving off Bob's account springs it closed again.
 	allIn := h.findSidebar(i18n.T("mail.unified.inbox"))
-	h.tt.Move(allIn.X+allIn.W/2, allIn.Y+allIn.H/2)
+	h.tt.MoveTo(ui.Point{X: allIn.X + allIn.W/2, Y: allIn.Y + allIn.H/2})
 	h.tt.Frame()
 	h.advance(springCloseDelay)
 	h.until("Bob sprang closed", func() bool {
@@ -831,7 +836,7 @@ func TestMailDragSpringOpenAccountAndCloseWithoutSaving(t *testing.T) {
 
 	// Spring Bob open again, wait for animation so BobWork has non-zero bounds, and drop onto BobWork.
 	bobRow = h.findSidebar(bobRowLabel)
-	h.tt.Move(bobRow.X+bobRow.W/2, bobRow.Y+bobRow.H/2)
+	h.tt.MoveTo(ui.Point{X: bobRow.X + bobRow.W/2, Y: bobRow.Y + bobRow.H/2})
 	h.tt.Frame()
 	h.advance(springOpenDelay)
 	h.until("Bob sprang open again", func() bool {
@@ -844,9 +849,9 @@ func TestMailDragSpringOpenAccountAndCloseWithoutSaving(t *testing.T) {
 	h.tt.Frame()
 	bw := h.findSidebar("BobWork")
 	tx, ty := bw.X+bw.W/2, bw.Y+bw.H/2
-	h.tt.Move(tx, ty)
+	h.tt.MoveTo(ui.Point{X: tx, Y: ty})
 	h.tt.Frame()
-	h.tt.Release(tx, ty)
+	h.tt.Release(ui.Point{X: tx, Y: ty})
 	h.tt.Frame()
 
 	bobInbox := h.folderOf(bob, "inbox")
@@ -882,7 +887,7 @@ func TestMailDragSpringOpenOtherFoldersSection(t *testing.T) {
 
 	h.startDragMail("FoldedSecMsg")
 	head := h.findSidebar(other)
-	h.tt.Move(head.X+head.W/2, head.Y+head.H/2)
+	h.tt.MoveTo(ui.Point{X: head.X + head.W/2, Y: head.Y + head.H/2})
 	h.tt.Frame()
 	h.advance(springOpenDelay)
 	h.until("Other folders sprang open", func() bool {
@@ -892,14 +897,14 @@ func TestMailDragSpringOpenOtherFoldersSection(t *testing.T) {
 
 	// Move off Other folders onto All Inboxes: section springs closed again.
 	allIn := h.findSidebar(i18n.T("mail.unified.inbox"))
-	h.tt.Move(allIn.X+allIn.W/2, allIn.Y+allIn.H/2)
+	h.tt.MoveTo(ui.Point{X: allIn.X + allIn.W/2, Y: allIn.Y + allIn.H/2})
 	h.tt.Frame()
 	h.advance(springCloseDelay)
 	h.until("Other folders sprang closed", func() bool {
 		h.tt.Frame()
 		return !h.app.mail.accountsOpen
 	})
-	h.tt.Release(allIn.X+allIn.W/2, allIn.Y+allIn.H/2)
+	h.tt.Release(ui.Point{X: allIn.X + allIn.W/2, Y: allIn.Y + allIn.H/2})
 	h.tt.Frame()
 }
 

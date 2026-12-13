@@ -57,6 +57,10 @@ type headlessDesktop struct {
 	clock       app.Clock
 	newPlatform func(dataDir string, svc *core.Service) headlessPlatform
 	run         func(ctx context.Context, ready func(stop func())) (started bool, err error)
+	// quitEvent is the backend's answer to a quit of its loop (OnBeforeQuit):
+	// whether to hold it back (PreventDefault). ending: the system ends the
+	// session, which is never held. headless sets it before run.
+	quitEvent func(ending bool) (hold bool)
 }
 
 var chooseHeadlessDesktop = defaultHeadlessDesktop
@@ -80,7 +84,8 @@ func mygoHeadlessDesktop() *headlessDesktop {
 	var plat *platform
 	var svc *core.Service // main thread, as the clicks
 	var dataDir string
-	return &headlessDesktop{
+	var d *headlessDesktop
+	d = &headlessDesktop{
 		translator: systemTranslator,
 		openURL:    mygo.Shell.OpenExternal,
 		printPDF:   printPDF,
@@ -121,6 +126,19 @@ func mygoHeadlessDesktop() *headlessDesktop {
 				})
 			})
 			defer offActivate()
+			// A quit the backend did not ask for itself: a quit Apple Event
+			// (AppleScript, a launcher, the Dock), or the session ending, which
+			// macOS sends as the same event (quitEndsSession tells it by its
+			// reason) and MyGo reports as SessionEnding elsewhere. Held, it
+			// answers the sender "canceled": never for the session's end, whose
+			// logout that answer would stop.
+			offQuit := mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+				ending := e.SessionEnding || quitEndsSession()
+				if d.quitEvent != nil && d.quitEvent(ending) && !ending {
+					e.PreventDefault()
+				}
+			})
+			defer offQuit()
 			defer context.AfterFunc(ctx, mygo.App.Quit)()
 			started := false
 			mygo.App.WhenReady(func() {
@@ -135,6 +153,7 @@ func mygoHeadlessDesktop() *headlessDesktop {
 			return started, err
 		},
 	}
+	return d
 }
 
 // backendReopened handles Godwit opened again while only the backend runs.
@@ -190,12 +209,20 @@ func headless(ctx context.Context, dataDir string, stderr io.Writer, uiStarted b
 	}
 	if d := chooseHeadlessDesktop(); d != nil && d.run != nil {
 		var shutdown func() int
+		var quitEvent atomic.Pointer[func(ending bool) bool] // the server's, once it serves
+		d.quitEvent = func(ending bool) bool {
+			f := quitEvent.Load()
+			return f != nil && (*f)(ending)
+		}
 		code := 0
 		started, err := d.run(ctx, func(stop func()) {
-			shutdown, code = startHeadlessServer(ctx, dataDir, stderr, lang, reg, d, stop, uiStarted)
+			var answer func(ending bool) bool
+			shutdown, answer, code = startHeadlessServer(ctx, dataDir, stderr, lang, reg, d, stop, uiStarted)
 			if shutdown == nil {
 				stop()
+				return
 			}
+			quitEvent.Store(&answer)
 		})
 		if started {
 			if shutdown != nil {
@@ -213,7 +240,7 @@ func headless(ctx context.Context, dataDir string, stderr io.Writer, uiStarted b
 	}
 	waitCtx, stopWait := context.WithCancel(ctx)
 	defer stopWait()
-	shutdown, code := startHeadlessServer(ctx, dataDir, stderr, lang, reg, perfTrayDesktop(), stopWait, uiStarted)
+	shutdown, _, code := startHeadlessServer(ctx, dataDir, stderr, lang, reg, perfTrayDesktop(), stopWait, uiStarted)
 	if shutdown == nil {
 		return code
 	}
@@ -221,7 +248,19 @@ func headless(ctx context.Context, dataDir string, stderr io.Writer, uiStarted b
 	return shutdown()
 }
 
-func startHeadlessServer(ctx context.Context, dataDir string, stderr io.Writer, lang string, reg *core.RegistrySource, d *headlessDesktop, onStop func(), uiStarted bool) (func() int, int) {
+// startHeadlessServer opens the Service and serves the Local API on dataDir;
+// onStop is the backend's usual close path, run when it is asked to stop.
+// It returns the shutdown, which says what code to exit with, and the
+// answer to a quit of the desktop loop the backend did not ask for itself
+// (headlessDesktop.quitEvent); a nil shutdown failed to start, with its code.
+func startHeadlessServer(ctx context.Context, dataDir string, stderr io.Writer, lang string, reg *core.RegistrySource, d *headlessDesktop, onStop func(), uiStarted bool) (func() int, func(ending bool) bool, int) {
+	// stopping: the backend asked its own stop (a quit it held, the tray, an
+	// interface's StopUIBackend): the quit of the loop that follows is not
+	// held again.
+	var stopping atomic.Bool
+	if stop := onStop; stop != nil {
+		onStop = func() { stopping.Store(true); stop() }
+	}
 	opts := core.Options{
 		DataDir:           dataDir,
 		AutoSync:          true,
@@ -249,6 +288,8 @@ func startHeadlessServer(ctx context.Context, dataDir string, stderr io.Writer, 
 		opts.StopWithUI = os.Getenv("MYGO_ENV") == "development" // mygo dev runs the interface so; we inherit it
 	}
 	opts.TrayShown = func() bool { return trayShown != nil && trayShown() }
+	mcpHTTP := newBackendMCPHTTP(dataDir, !uiStarted)
+	opts.MCPHTTPStatus = mcpHTTP.Status
 	var notifyMCP func(id int64) bool // set with the platform, before the Local API serves
 	if d != nil && d.newPlatform != nil {
 		opts.NotifyMCPSend = func(id int64) bool { return notifyMCP != nil && notifyMCP(id) }
@@ -256,7 +297,7 @@ func startHeadlessServer(ctx context.Context, dataDir string, stderr io.Writer, 
 	kr, err := keyringFromEnv()
 	if err != nil {
 		fmt.Fprintln(stderr, "godwit:", err)
-		return nil, 1
+		return nil, nil, 1
 	}
 	opts.Keyring = kr
 	// The log on disk too, for a report after this process is gone; a report
@@ -274,9 +315,9 @@ func startHeadlessServer(ctx context.Context, dataDir string, stderr io.Writer, 
 		}
 		fmt.Fprintln(stderr, "godwit:", err)
 		if errors.Is(err, fs.ErrPermission) {
-			return nil, exitOpenDenied
+			return nil, nil, exitOpenDenied
 		}
-		return nil, 1
+		return nil, nil, 1
 	}
 	old := slog.Default() // the log package follows slog's default
 	out := logOutput(stderr)
@@ -311,7 +352,7 @@ func startHeadlessServer(ctx context.Context, dataDir string, stderr io.Writer, 
 	if err != nil {
 		slog.Error("listen", "err", err)
 		closeSvc()
-		return nil, 1
+		return nil, nil, 1
 	}
 
 	var sink app.NotificationSink = noNotifySink{}
@@ -376,6 +417,9 @@ func startHeadlessServer(ctx context.Context, dataDir string, stderr io.Writer, 
 			if uiStarted && ev.Type == events.SettingsChanged {
 				go followLocalAPI(ctx, svc, srv) // it may wait for dropped clients' calls: not on the pump
 			}
+			if ev.Type == events.SettingsChanged {
+				go mcpHTTP.follow(ctx, svc) // it may wait for a moved listener's requests
+			}
 			notifier.HandleEvent(ev)
 			if tray != nil {
 				tray.HandleEvent(ev)
@@ -384,6 +428,7 @@ func startHeadlessServer(ctx context.Context, dataDir string, stderr io.Writer, 
 	}()
 
 	slog.Info("serving the Local API", "socket", srv.Path())
+	go mcpHTTP.follow(ctx, svc)
 	serveCtx, stopServe := context.WithCancel(ctx)
 	serveDone := make(chan error, 1)
 	go func() {
@@ -397,7 +442,37 @@ func startHeadlessServer(ctx context.Context, dataDir string, stderr io.Writer, 
 		}
 	}()
 
+	// The connected interface hears that the backend goes on purpose, so it
+	// quits too rather than say its backend was lost; the interfaces still in
+	// use get up to stopNoticeWait to save their edits first (they close:
+	// SetUIReady off). Once per process.
+	var announce sync.Once
+	announceStop := func() {
+		announce.Do(func() {
+			if !svc.UIConnected() {
+				return
+			}
+			svc.Publish(events.Event{Type: events.BackendStopping})
+			for deadline := time.Now().Add(stopNoticeWait); svc.UIReady() && time.Now().Before(deadline); {
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
+	}
+	quitEvent := func(ending bool) bool {
+		if ending { // now: on Windows the process may end before shutdown runs
+			announceStop()
+			return false
+		}
+		if stopping.Load() || ctx.Err() != nil || onStop == nil || !svc.UIConnected() {
+			return false
+		}
+		go trayQuit(ctx, svc, func() { quitFromTray(svc, onStop) })
+		return true
+	}
+
 	return func() int {
+		announceStop()
+		mcpHTTP.Close()
 		stopServe()
 		err := <-serveDone
 		unsub()
@@ -414,8 +489,14 @@ func startHeadlessServer(ctx context.Context, dataDir string, stderr io.Writer, 
 			return 1
 		}
 		return 0
-	}, 0
+	}, quitEvent, 0
 }
+
+// stopNoticeWait bounds how long a stopping backend waits for the interfaces
+// it told (events.BackendStopping) to save and close: as long as an
+// interface's quit waits on its writes before it asks (app's flushWait).
+// A logout must not be held up for longer.
+const stopNoticeWait = 3 * time.Second
 
 // notifyMCPSend posts send request id's notification on sink, naming no mail
 // content; its click opens the request's confirmation (app.App.Open).
@@ -657,15 +738,17 @@ func (t *backendTray) Start() {
 // quit is the tray's Quit: under 一直继续 (BackgroundReceiveAlways) with an
 // interface connected it only asks the interface to quit, receiving going on;
 // otherwise (nothing else to quit) it is onQuit, as 退出并停止收信 is.
-func (t *backendTray) quit() {
-	go func() {
-		st, err := t.svc.GetSettings(t.ctx)
-		if err == nil && st.BackgroundReceive == core.BackgroundReceiveAlways && t.svc.UIConnected() {
-			t.svc.Publish(events.Event{Type: events.QuitRequested})
-			return
-		}
-		t.onQuit()
-	}()
+func (t *backendTray) quit() { go trayQuit(t.ctx, t.svc, t.onQuit) }
+
+// trayQuit is the tray's Quit (backendTray.quit), and a quit Apple Event's
+// while an interface is connected; onQuit is 退出并停止收信 (quitFromTray).
+func trayQuit(ctx context.Context, svc trayService, onQuit func()) {
+	st, err := svc.GetSettings(ctx)
+	if err == nil && st.BackgroundReceive == core.BackgroundReceiveAlways && svc.UIConnected() {
+		svc.Publish(events.Event{Type: events.QuitRequested})
+		return
+	}
+	onQuit()
 }
 
 func (t *backendTray) syncAll() {

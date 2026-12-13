@@ -27,6 +27,7 @@ InlineImagesStream
 InstallPluginFromRegistryStream
 ListContactCertificates
 ListOwnSMIMECertificates
+MCPHTTPToken
 ModelServiceAvatar
 OpenThread
 PluginReadme
@@ -38,6 +39,7 @@ RecordSMIMESignerCert
 RemoveAppAndWitDeadlines
 RemoveContactCertificate
 ReplaceUIBackend
+RotateMCPHTTPToken
 SelectContactCertificate
 SendLater
 SenderAvatar

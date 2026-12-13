@@ -17,7 +17,7 @@ import { createPortal } from "react-dom";
 import type { T } from "@/shared/i18n";
 import { deserialize, fromHTML, offsetOf, toHTML, toText } from "./html";
 import { DraftImages, plugins, SafePastePlugin } from "./plugins";
-import { Toolbar } from "./Toolbar";
+import { runFormat, Toolbar } from "./Toolbar";
 import { isInTable, moveTableCell, stepBlockIndent } from "./table";
 
 /** A ⌘K on a selection: the body's plain text (toText) and the selection's [start, end) in it. */
@@ -84,7 +84,12 @@ function resembles(word: string, text: string): boolean {
  * The page's hold on a mounted editor: `setValue` replaces the body as one undoable step, unreported;
  * `insertImages` puts the draft's images (by Content-ID or data: URL) at the selection, or at the end.
  */
-export type EditorHandle = { setValue(html: string): void; insertImages(cids: string[]): void };
+export type EditorHandle = {
+  setValue(html: string): void;
+  insertImages(cids: string[]): void;
+  /** Runs a Format menu command: a toolbar format, or `link` as ⌘K. */
+  format(key: string): void;
+};
 
 // The image files of a paste or drop, the ones the page may put in the body (Go sniffs them again).
 const imageFiles = (d: DataTransfer | null) =>
@@ -116,9 +121,11 @@ export function Editor(props: {
   ref?: Ref<EditorHandle>;
   images?: Record<string, string>;
   onImageFiles?(files: File[]): void;
+  /** Told whether the body has the focus (the Format menu acts only then). */
+  onFocusChange?(on: boolean): void;
 }) {
   const { initial, readOnly, placeholder, onChange, onComposing, t, attach, onCmdK } = props;
-  const { onPickImages, toolbarSlot, popover, ref, images, onImageFiles } = props;
+  const { onPickImages, toolbarSlot, popover, ref, images, onImageFiles, onFocusChange } = props;
   const held = !!popover;
   const editor = usePlateEditor({
     plugins: [...plugins, HeldBlockPlugin],
@@ -130,6 +137,8 @@ export function Editor(props: {
   // The body setValue made, the page's own and no edit. Slate reports changes a microtask later, so the
   // next report is matched against it, never assumed to be it.
   const set = useRef<string | null>(null);
+  const cmdKRef = useRef(() => {}); // ⌘K's handler (cmdK), for the Format menu's Link
+  const readOnlyRef = useRef(readOnly);
   useImperativeHandle(
     ref,
     () => ({
@@ -153,6 +162,10 @@ export function Editor(props: {
           );
         }
       },
+      format(key) {
+        if (key === "link") cmdKRef.current();
+        else if (!readOnlyRef.current) runFormat(editor, key);
+      },
     }),
     [editor],
   );
@@ -175,6 +188,24 @@ export function Editor(props: {
       onPickImages={onPickImages}
     />
   );
+
+  // ⌘K, from the key or the Format menu's Link: Wit's rewrite of a non-empty selection when offered,
+  // anything else the link popover.
+  const cmdK = () => {
+    if (readOnly) return;
+    if (!onCmdK || !editor.selection || !editor.api.isExpanded()) return setLinkOpen(true);
+    taken.current = editor.selection;
+    const [a, b] = RangeApi.edges(editor.selection);
+    const top = b.path[0];
+    setMark({
+      block: top,
+      whole: a.path[0] === top && editor.api.isStart(a, [top]) && editor.api.isEnd(b, [top]),
+    });
+    const v = editor.children;
+    onCmdK({ text: toText(v), start: offsetOf(v, a), end: offsetOf(v, b) });
+  };
+  cmdKRef.current = cmdK;
+  readOnlyRef.current = readOnly;
 
   const editableRef = useRef<HTMLDivElement | null>(null);
   const lastReplacementTime = useRef(0);
@@ -342,20 +373,13 @@ export function Editor(props: {
                 )
                   return;
                 e.preventDefault();
-                if (readOnly) return;
-                // Wit only for a non-empty selection; anything else is the link popover.
-                if (!onCmdK || !editor.selection || !editor.api.isExpanded())
-                  return setLinkOpen(true);
-                taken.current = editor.selection;
-                const [a, b] = RangeApi.edges(editor.selection);
-                const top = b.path[0];
-                setMark({
-                  block: top,
-                  whole:
-                    a.path[0] === top && editor.api.isStart(a, [top]) && editor.api.isEnd(b, [top]),
-                });
-                const v = editor.children;
-                onCmdK({ text: toText(v), start: offsetOf(v, a), end: offsetOf(v, b) });
+                cmdK();
+              }}
+              onFocus={(e) => {
+                if (e.target === e.currentTarget) onFocusChange?.(true);
+              }}
+              onBlur={(e) => {
+                if (e.target === e.currentTarget) onFocusChange?.(false);
               }}
               className="text-sm leading-[1.75] outline-none [&>*+*]:mt-3 [&_a]:text-[#0b57d0] dark:[&_a]:text-[#8ab4f8] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6"
             />

@@ -53,6 +53,14 @@ func (cl *Client) AnswerQuestion(ctx context.Context, id int64, round int, answe
 	return callErr(cl, ctx, "AnswerQuestion", id, round, answers)
 }
 
+func (cl *Client) AppleRelay(ctx context.Context) (core.AppleRelayState, error) {
+	return call[core.AppleRelayState](cl, ctx, "AppleRelay")
+}
+
+func (cl *Client) AppleRelayMailboxes(ctx context.Context) ([]core.AppleRelayBox, error) {
+	return call[[]core.AppleRelayBox](cl, ctx, "AppleRelayMailboxes")
+}
+
 func (cl *Client) ApplyEditedProposal(ctx context.Context, approvalID int64, edited string) error {
 	return callErr(cl, ctx, "ApplyEditedProposal", approvalID, edited)
 }
@@ -505,6 +513,14 @@ func (cl *Client) LoadOlder(ctx context.Context, folderID int64) (bool, error) {
 	return call[bool](cl, ctx, "LoadOlder", folderID)
 }
 
+func (cl *Client) MCPHTTPStatus(ctx context.Context) (core.MCPHTTPStatus, error) {
+	return call[core.MCPHTTPStatus](cl, ctx, "MCPHTTPStatus")
+}
+
+func (cl *Client) MCPHTTPToken(ctx context.Context) (string, error) {
+	return call[string](cl, ctx, "MCPHTTPToken")
+}
+
 func (cl *Client) MCPScope(ctx context.Context) (core.MCPScope, error) {
 	return call[core.MCPScope](cl, ctx, "MCPScope")
 }
@@ -785,6 +801,10 @@ func (cl *Client) RewriteSelection(ctx context.Context, draftID int64, sel core.
 	return streamErr[core.WitEvent](cl, ctx, "RewriteSelection", draftID, sel, instruction)
 }
 
+func (cl *Client) RotateMCPHTTPToken(ctx context.Context) (string, error) {
+	return call[string](cl, ctx, "RotateMCPHTTPToken")
+}
+
 func (cl *Client) RuleHitCounts(ctx context.Context) (map[int64]int, error) {
 	return call[map[int64]int](cl, ctx, "RuleHitCounts")
 }
@@ -863,6 +883,10 @@ func (cl *Client) SenderAvatar(ctx context.Context, messageID int64, allowRemote
 
 func (cl *Client) SetAddressBookCollectionEnabled(ctx context.Context, collectionID int64, enabled bool) error {
 	return callErr(cl, ctx, "SetAddressBookCollectionEnabled", collectionID, enabled)
+}
+
+func (cl *Client) SetAppleRelayMailbox(ctx context.Context, mode string) (core.AppleRelayState, error) {
+	return call[core.AppleRelayState](cl, ctx, "SetAppleRelayMailbox", mode)
 }
 
 func (cl *Client) SetConversationModel(ctx context.Context, id int64, ref string, effort string) error {

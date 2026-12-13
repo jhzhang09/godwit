@@ -115,9 +115,15 @@ type Service interface {
 	ListSimpleLoginAliases(ctx context.Context, accountID int64) ([]core.SimpleLoginAlias, error)
 	ToggleSimpleLoginAlias(ctx context.Context, aliasID int64, enabled bool) (core.SimpleLoginAlias, error)
 	SimpleLoginMailboxes(ctx context.Context) ([]core.SimpleLoginBox, error)
+	// Apple's private relay (ADR 0058).
+	AppleRelay(ctx context.Context) (core.AppleRelayState, error)
+	SetAppleRelayMailbox(ctx context.Context, mode string) (core.AppleRelayState, error)
+	AppleRelayMailboxes(ctx context.Context) ([]core.AppleRelayBox, error)
 	MarkAllAsRead(ctx context.Context, v core.View) (int, error)
 	MarkViewRead(ctx context.Context, id int64) (int, error)
 	MaskingLog(ctx context.Context) ([]core.MaskRecord, error)
+	MCPHTTPStatus(ctx context.Context) (core.MCPHTTPStatus, error)
+	MCPHTTPToken(ctx context.Context) (string, error)
 	MCPScope(ctx context.Context) (core.MCPScope, error)
 	MessageGist(ctx context.Context, messageID int64) (string, error)
 	MessageLabels(ctx context.Context, ids []int64) (map[int64][]core.AppliedLabel, error)
@@ -255,6 +261,7 @@ type Service interface {
 	RemoveAddressBook(ctx context.Context, id int64) error
 	RenameAddressBook(ctx context.Context, id int64, name string) error
 	ReorderAccountEntries(ctx context.Context, entries []core.AccountEntry) error
+	RotateMCPHTTPToken(ctx context.Context) (string, error)
 	SetAddressBookCollectionEnabled(ctx context.Context, collectionID int64, enabled bool) error
 	SyncAddressBook(ctx context.Context, id int64) error
 	UpdateAddressBookAuth(ctx context.Context, id int64, password, oauthFlowID string, client core.OAuthClient) (core.AddressBook, error)

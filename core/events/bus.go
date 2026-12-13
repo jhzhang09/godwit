@@ -29,12 +29,18 @@ const (
 	DraftsChanged       = "drafts.changed"        // a draft was created or deleted, or a program changed one (ADR 0043)
 	IdentitiesChanged   = "identities.changed"    // an account's 发件身份 were added, changed or removed (ADR 0047)
 	SimpleLoginChanged  = "simplelogin.changed"   // the SimpleLogin integration's settings, cached aliases or mailboxes changed (ADR 0053)
+	MCPHTTPChanged      = "mcp_http.changed"      // the MCP endpoint over HTTP started, stopped or failed, or its token changed (ADR 0057)
 	// NotificationClicked: the backend got a click on notification Notification
 	// while a ui client is connected; the interface opens what it shows. With
 	// none, the backend starts the interface for it instead.
 	NotificationClicked = "notification.clicked"
 	// QuitRequested: Quit was chosen in the backend's tray; the interface quits as its own Quit does.
 	QuitRequested = "quit.requested"
+	// BackendStopping: the backend is about to stop on purpose (a quit, the
+	// session ending, an interface's stop). A connected interface quits too,
+	// saving what it can meanwhile, and does not take the connection's end
+	// for the backend lost.
+	BackendStopping = "backend.stopping"
 	// OpenRequested and ComposeRequested: Open or Compose was chosen in the
 	// backend's tray while a ui client is connected; the interface shows its
 	// main window, or a new compose window.
@@ -58,10 +64,10 @@ const (
 )
 
 // Command reports whether an event of type t asks the interface to do
-// something (a click, the tray's Open, Compose or Quit) rather than telling it
+// something (a click, the tray's Open, Compose or Quit, the backend stopping) rather than telling it
 // what changed: a reader that falls behind may lose the latter only.
 func Command(t string) bool {
-	return t == NotificationClicked || t == QuitRequested || t == OpenRequested || t == ComposeRequested || t == SignInCodePreview
+	return t == NotificationClicked || t == QuitRequested || t == BackendStopping || t == OpenRequested || t == ComposeRequested || t == SignInCodePreview
 }
 
 // kept reports whether a full queue keeps an event of type t: a command, or

@@ -13,12 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/godwit-email/godwit/core"
 	"github.com/godwit-email/godwit/core/mail"
 	"github.com/godwit-email/godwit/internal/i18n"
 	"github.com/godwit-email/godwit/internal/icons"
 	"github.com/godwit-email/godwit/internal/kit"
+	"github.com/godwit-email/godwit/internal/live"
 	"github.com/godwit-email/godwit/internal/smime"
 	"github.com/godwit-email/godwit/internal/theme"
 )
@@ -191,7 +193,7 @@ func singleP7MAttachment(m core.Message) (core.AttachmentInfo, bool) {
 	return att, smime.IsCMSPart(att.ContentType, att.Filename)
 }
 
-func smimeListIcon(c *ui.Context, kind string) {
+func smimeListIcon(kind string) {
 	icon, labelKey := "", ""
 	switch kind {
 	case "encrypted":
@@ -201,16 +203,18 @@ func smimeListIcon(c *ui.Context, kind string) {
 	default:
 		return
 	}
-	ui.Icon(c, icons.Get(icon)).Size(theme.IconXs, theme.IconXs).Shrink(0).TextColor(theme.Of(c).Muted).Label(i18n.T(labelKey))
+	ui.Icon(icons.Get(icon)).Style(style.Width(theme.IconXs), style.Height(theme.IconXs), style.NoShrink(true), style.TextColor(theme.Of().Muted)).Label(i18n.T(labelKey))
 }
 
-func (r *reader) smimeNotice(c *ui.Context, id int64, b *msgBody) {
+func (r *reader) smimeNotice(id int64, b *msgBody) {
 	if r.p.a.cards == nil {
 		return
 	}
-	t, th := theme.Of(c), c.Theme()
+	c := ui.Current()
+	t, th := theme.Of(), ui.Untrack(c.Theme)
 	if result := b.smimeResult; result != nil {
 		openEncrypt := func() {
+			defer live.Bump()
 			enc := result.encryption
 			if enc == nil {
 				enc = &smime.EncryptionInfo{}
@@ -227,6 +231,7 @@ func (r *reader) smimeNotice(c *ui.Context, id int64, b *msgBody) {
 			})
 		}
 		openSig := func() {
+			defer live.Bump()
 			sig := result.signature
 			if sig == nil {
 				_, claimed := sender(b.msg.From)
@@ -265,36 +270,34 @@ func (r *reader) smimeNotice(c *ui.Context, id int64, b *msgBody) {
 			if b.smimeDetailOpen {
 				btnLabel = i18n.T("smime.details.hide")
 			}
-			ui.Column(c).FillWidth().Gap(th.Space(1.5)).Children(func() {
-				kit.Alert(c, kit.ToneWarning, title, func() {
-					kit.Button(c, btnLabel, kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: kit.ToneWarning}).Shrink(0).OnClick(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(1.5))).Children(func() {
+				kit.Alert(kit.ToneWarning, title, func() {
+					kit.Button(btnLabel, kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: kit.ToneWarning}).Style(style.NoShrink(true)).OnClick(func() {
+						defer live.Bump()
 						b.smimeDetailOpen = !b.smimeDetailOpen
 					})
 				})
 				if b.smimeDetailOpen {
-					kit.Block(c, ui.Column(c), kit.ToneCard).FillWidth().Padding(th.Space(2), th.Space(3)).Gap(th.Space(1.5)).Children(func() {
-						kit.Text(c, result.verifyErr, t.Text.Xs).FontWeight(500).Selectable()
-						kit.Text(c, i18n.T("smime.unverified.hint"), t.Text.Xs).TextColor(t.Muted)
-						ui.Row(c).Wrap().Gap(th.Space(2)).Children(func() {
-							if kit.Button(c, i18n.T("smime.sig_detail.view"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).Clicked() {
-								openSig()
-							}
+					kit.Block(ui.Column(), kit.ToneCard).Style(style.Width(style.Fill), style.Padding(th.Space(2), th.Space(3)), style.Gap(th.Space(1.5))).Children(func() {
+						kit.Text(result.verifyErr, t.Text.Xs).Style(style.FontWeight(500)).Selectable()
+						kit.Text(i18n.T("smime.unverified.hint"), t.Text.Xs).Style(style.TextColor(t.Muted))
+						ui.Row().Style(style.Wrap(true), style.Gap(th.Space(2))).Children(func() {
+							kit.Button(i18n.T("smime.sig_detail.view"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).OnClick(openSig)
 							if result.encrypted {
-								if kit.Button(c, i18n.T("smime.encrypt_detail.view"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).Clicked() {
-									openEncrypt()
-								}
+								kit.Button(i18n.T("smime.encrypt_detail.view"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).OnClick(openEncrypt)
 							}
 							if result.signerCert != nil {
 								cert := *result.signerCert
 								chain := result.signerChain
 								verifyErr := result.verifyErr
-								if kit.Button(c, i18n.T("smime.cert.view"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).Clicked() {
+								kit.Button(i18n.T("smime.cert.view"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).OnClick(func() {
+									defer live.Bump()
 									cv := certViewFromDetails(cert, false, false, "", verifyErr, chain)
 									if result.signature != nil {
 										cv.SigningTime = result.signature.SigningTime
 									}
 									r.p.a.openSMIMECertDialog(cv)
-								}
+								})
 							}
 						})
 					})
@@ -305,34 +308,35 @@ func (r *reader) smimeNotice(c *ui.Context, id int64, b *msgBody) {
 		if !result.encrypted && result.signer == "" {
 			return
 		}
-		kit.Block(c, ui.Row(c), kit.ToneCard).Padding(th.Space(1.5), th.Space(2.5)).Gap(th.Space(2)).AlignItems(ui.Center).Children(func() {
+		kit.Block(ui.Row(), kit.ToneCard).Style(style.Padding(th.Space(1.5), th.Space(2.5)), style.Gap(th.Space(2)), style.Align(style.Center)).Children(func() {
 			if result.encrypted {
-				kit.Button(c, i18n.T("smime.decrypted"), kit.ButtonOpts{Variant: kit.Ghost, Size: kit.SizeXs, Icon: "lock"}).TextColor(t.Muted).OnClick(openEncrypt)
+				kit.Button(i18n.T("smime.decrypted"), kit.ButtonOpts{Variant: kit.Ghost, Size: kit.SizeXs, Icon: "lock"}).Style(style.TextColor(t.Muted)).OnClick(openEncrypt)
 			}
 			if result.signer != "" {
 				if result.encrypted {
-					kit.Text(c, "·", t.Text.Xs).TextColor(t.Muted)
+					kit.Text("·", t.Text.Xs).Style(style.TextColor(t.Muted))
 				}
 				sigLabel := i18n.Tf("smime.verified", result.signer)
-				kit.Button(c, sigLabel, kit.ButtonOpts{Variant: kit.Ghost, Size: kit.SizeXs, Icon: "shield-check"}).TextColor(t.Muted).OnClick(openSig)
+				kit.Button(sigLabel, kit.ButtonOpts{Variant: kit.Ghost, Size: kit.SizeXs, Icon: "shield-check"}).Style(style.TextColor(t.Muted)).OnClick(openSig)
 				if result.signerCert != nil {
 					cert := *result.signerCert
 					chain := result.signerChain
 					openCert := func() {
+						defer live.Bump()
 						cv := certViewFromDetails(cert, true, true, "", "", chain)
 						if result.signature != nil {
 							cv.SigningTime = result.signature.SigningTime
 						}
 						r.p.a.openSMIMECertDialog(cv)
 					}
-					kit.Button(c, i18n.T("smime.cert.view"), kit.ButtonOpts{Variant: kit.Link, Size: kit.SizeXs}).OnClick(openCert)
+					kit.Button(i18n.T("smime.cert.view"), kit.ButtonOpts{Variant: kit.Link, Size: kit.SizeXs}).OnClick(openCert)
 				}
 			}
 		})
 		return
 	}
 	if b.smimeRead.loading {
-		kit.Spinner(c)
+		kit.Spinner()
 	} else if b.smimeErr != nil {
 		tone, desc, detail, canRetry, showSettings, recipients := describeSMIMEDecryptErr(b.smimeErr)
 		accID := r.messageAccountID(b.msg.MessageSummary)
@@ -341,28 +345,30 @@ func (r *reader) smimeNotice(c *ui.Context, id int64, b *msgBody) {
 		if b.smimeDetailOpen {
 			btnLabel = i18n.T("smime.details.hide")
 		}
-		ui.Column(c).FillWidth().Gap(th.Space(1.5)).Children(func() {
-			kit.TitledAlert(c, tone, i18n.T("smime.decrypt.failed_title"), desc, func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(1.5))).Children(func() {
+			kit.TitledAlert(tone, i18n.T("smime.decrypt.failed_title"), desc, func() {
 				if !hasDetails && !canRetry {
 					return
 				}
-				ui.Row(c).Gap(th.Space(1.5)).Shrink(0).AlignItems(ui.Center).Children(func() {
+				ui.Row().Style(style.Gap(th.Space(1.5)), style.NoShrink(true), style.Align(style.Center)).Children(func() {
 					if hasDetails {
-						kit.Button(c, btnLabel, kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: tone}).Shrink(0).OnClick(func() {
+						kit.Button(btnLabel, kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: tone}).Style(style.NoShrink(true)).OnClick(func() {
+							defer live.Bump()
 							b.smimeDetailOpen = !b.smimeDetailOpen
 						})
 					}
 					if canRetry {
-						kit.Button(c, i18n.T("common.retry"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: tone}).Shrink(0).OnClick(func() {
+						kit.Button(i18n.T("common.retry"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: tone}).Style(style.NoShrink(true)).OnClick(func() {
+							defer live.Bump()
 							r.openSMIME(id, b, true)
 						})
 					}
 				})
 			})
 			if b.smimeDetailOpen && hasDetails {
-				kit.Block(c, ui.Column(c), kit.ToneCard).FillWidth().Padding(th.Space(2), th.Space(3)).Gap(th.Space(1.5)).Children(func() {
+				kit.Block(ui.Column(), kit.ToneCard).Style(style.Width(style.Fill), style.Padding(th.Space(2), th.Space(3)), style.Gap(th.Space(1.5))).Children(func() {
 					if len(recipients) > 0 {
-						kit.Text(c, i18n.Tf("smime.decrypt.target_certs", strconv.Itoa(len(recipients))), t.Text.Xs).FontWeight(500)
+						kit.Text(i18n.Tf("smime.decrypt.target_certs", strconv.Itoa(len(recipients))), t.Text.Xs).Style(style.FontWeight(500))
 						for _, rcpt := range recipients {
 							var parts []string
 							if rcpt.Issuer != "" {
@@ -374,18 +380,19 @@ func (r *reader) smimeNotice(c *ui.Context, id int64, b *msgBody) {
 								parts = append(parts, "SKI "+rcpt.SubjectKeyID)
 							}
 							if len(parts) > 0 {
-								kit.Text(c, strings.Join(parts, " · "), t.Text.Xs).TextColor(t.Muted).Selectable()
+								kit.Text(strings.Join(parts, " · "), t.Text.Xs).Style(style.TextColor(t.Muted)).Selectable()
 							}
 						}
 					}
 					if detail != "" {
-						kit.Text(c, detail, t.Text.Xs).TextColor(t.Muted).Selectable()
+						kit.Text(detail, t.Text.Xs).Style(style.TextColor(t.Muted)).Selectable()
 					}
 					if showSettings && accID != 0 {
-						ui.Row(c).Wrap().Gap(th.Space(2)).Children(func() {
-							if kit.Button(c, i18n.T("smime.decrypt.open_settings"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).Clicked() {
+						ui.Row().Style(style.Wrap(true), style.Gap(th.Space(2))).Children(func() {
+							kit.Button(i18n.T("smime.decrypt.open_settings"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).OnClick(func() {
+								defer live.Bump()
 								r.p.a.navigate(Route{Page: PageSettings, Settings: accountRoute(accID)})
-							}
+							})
 						})
 					}
 				})
@@ -807,61 +814,64 @@ func (a *App) saveAllSecureAttachments(atts []mail.Attachment) {
 	})
 }
 
-func (r *reader) secureAttachments(c *ui.Context, m *secureMessage) {
+func (r *reader) secureAttachments(m *secureMessage) {
 	if len(m.attachments) == 0 {
 		return
 	}
-	a, t, th := r.p.a, theme.Of(c), c.Theme()
-	ui.Column(c).FillWidth().Gap(th.Space(2)).Children(func() {
+	c := ui.Current()
+	a, t, th := r.p.a, theme.Of(), ui.Untrack(c.Theme)
+	ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(2))).Children(func() {
 		if len(m.attachments) >= 2 {
 			totalSize := 0
 			for _, att := range m.attachments {
 				totalSize += len(att.Data)
 			}
-			ui.Row(c).FillWidth().Gap(th.Space(3)).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(th.Space(3)), style.Align(style.Center)).Children(func() {
 				summary := i18n.Plural("reader.attachments.count", len(m.attachments)) + " · " + byteSize(totalSize)
-				kit.Text(c, summary, t.Text.Xs).TextColor(t.Muted)
-				ui.Spacer(c)
-				kit.Button(c, i18n.T("reader.attachments.save_all"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Icon: "download"}).
-					OnClick(func() { a.saveAllSecureAttachments(m.attachments) })
+				kit.Text(summary, t.Text.Xs).Style(style.TextColor(t.Muted))
+				ui.Spacer()
+				kit.Button(i18n.T("reader.attachments.save_all"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Icon: "download"}).
+					OnClick(func() { defer live.Bump(); a.saveAllSecureAttachments(m.attachments) })
 			})
 		}
-		ui.Row(c).FillWidth().Wrap().Gap(th.Space(2)).Children(func() {
-			for idx, att := range m.attachments {
-				c := c.Key(idx)
+		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(th.Space(2))).Children(func() {
+			for _, att := range m.attachments {
+				att := att
 				name := core.FileName(att.Filename, "attachment")
-				chip := ui.Row(c).Width(theme.AttachmentWidth).Gap(th.Space(1.5)).Padding(th.Space(2), th.Space(2.5)).
-					Radius(t.Radius.Lg).AlignItems(ui.Center)
-				chip.Menu(func(menu *ui.Menu) {
-					if menu.Item(i18n.T("reader.attachments.preview")).Icon(menuIcon("eye")).Chosen() {
+				chip := ui.Row().Style(style.Width(theme.AttachmentWidth), style.Gap(th.Space(1.5)), style.Padding(th.Space(2), th.Space(2.5)), style.Radius(t.Radius.Lg), style.Align(style.Center))
+				chip.ContextMenu(func(menu *ui.Menu) {
+					menu.Item(i18n.T("reader.attachments.preview")).Icon(menuIcon("eye")).OnClick(func() {
+						defer live.Bump()
 						a.previewSecureAttachment(att)
-					}
-					if menu.Item(i18n.T("reader.attachments.open")).Icon(menuIcon("external-link")).Chosen() {
+					})
+					menu.Item(i18n.T("reader.attachments.open")).Icon(menuIcon("external-link")).OnClick(func() {
+						defer live.Bump()
 						a.openSecureAttachment(att)
-					}
-					if menu.Item(i18n.T("reader.save_as")).Icon(menuIcon("download")).Chosen() {
+					})
+					menu.Item(i18n.T("reader.save_as")).Icon(menuIcon("download")).OnClick(func() {
+						defer live.Bump()
 						a.saveSecureAttachment(att)
-					}
+					})
 				})
-				kit.ChoiceCard(c, chip, kit.ChoiceCardOpts{}, func() {
-					kit.Pressable(c, kit.PressableOpts{OnClick: func() { a.openSecureAttachment(att) }}).Grow(1).Shrink(1).Gap(th.Space(2.5)).Children(func() {
+				kit.ChoiceCard(chip, kit.ChoiceCardOpts{}, func() {
+					kit.Pressable(kit.PressableOpts{OnClick: func() { defer live.Bump(); a.openSecureAttachment(att) }}).Style(style.Grow(1), style.Shrink(1), style.Gap(th.Space(2.5))).Children(func() {
 						if img := a.typeIcon(iconExt(att.Filename)); img != nil {
-							ui.Image(c, img).Size(th.Space(8.5), th.Space(8.5)).Fit(ui.Contain).Shrink(0)
+							ui.Image(func() ui.ImageSource { return img }).Fit(ui.Contain).Style(style.Width(th.Space(8.5)), style.Height(th.Space(8.5)), style.NoShrink(true))
 						} else {
-							kit.Tile(c, th.Space(7), th.Space(8.5), kit.ToneTint).Children(func() {
-								kit.Text(c, fileKindParts(att.Filename, att.ContentType), t.Text.Xs).TextColor(t.Muted)
+							kit.Tile(th.Space(7), th.Space(8.5), kit.ToneTint).Children(func() {
+								kit.Text(fileKindParts(att.Filename, att.ContentType), t.Text.Xs).Style(style.TextColor(t.Muted))
 							})
 						}
-						ui.Column(c).Shrink(1).Children(func() {
-							ui.Text(c, name).SingleLine()
-							kit.Text(c, byteSize(len(att.Data)), t.Text.Xs).TextColor(t.Muted)
+						ui.Column().Style(style.Shrink(1)).Children(func() {
+							ui.Text(name).Style(style.SingleLine(true))
+							kit.Text(byteSize(len(att.Data)), t.Text.Xs).Style(style.TextColor(t.Muted))
 						})
 					})
-					ui.Row(c).Gap(th.Space(0.5)).Shrink(0).Children(func() {
-						kit.IconButton(c.Key("preview"), "eye", i18n.T("reader.attachments.preview"), kit.ButtonOpts{Variant: kit.Ghost, Size: kit.SizeSm}).
-							OnClick(func() { a.previewSecureAttachment(att) })
-						kit.IconButton(c.Key("save"), "download", i18n.T("reader.save_as"), kit.ButtonOpts{Variant: kit.Ghost, Size: kit.SizeSm}).
-							OnClick(func() { a.saveSecureAttachment(att) })
+					ui.Row().Style(style.Gap(th.Space(0.5)), style.NoShrink(true)).Children(func() {
+						kit.IconButton("eye", i18n.T("reader.attachments.preview"), kit.ButtonOpts{Variant: kit.Ghost, Size: kit.SizeSm}).
+							OnClick(func() { defer live.Bump(); a.previewSecureAttachment(att) })
+						kit.IconButton("download", i18n.T("reader.save_as"), kit.ButtonOpts{Variant: kit.Ghost, Size: kit.SizeSm}).
+							OnClick(func() { defer live.Bump(); a.saveSecureAttachment(att) })
 					})
 				})
 			}

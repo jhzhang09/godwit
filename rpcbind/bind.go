@@ -120,6 +120,8 @@ var table = []Error{
 	{Code: "simplelogin_alias_not_found", Err: core.ErrSimpleLoginAliasNotFound},
 	{Code: "simplelogin_mailbox", Err: core.ErrSimpleLoginMailbox},
 	{Code: "simplelogin_recipient", Err: core.ErrSimpleLoginRecipient},
+	{Code: "apple_relay_account", Err: core.ErrAppleRelayAccount},
+	{Code: "apple_relay_recipient", Err: core.ErrAppleRelayRecipient},
 	{Code: "invalid_rule", Err: core.ErrInvalidRule},
 	{Code: "invalid_view", Err: core.ErrInvalidView},
 	{Code: "deadline_invalid", Err: core.ErrDeadlineInvalid},
@@ -330,6 +332,10 @@ var uiOnly = map[string]bool{
 	// The change journal (ADR 0051) is for the interface to refresh only what changed. It names
 	// changed ids only; programs read what they need and Subscribe for wake-ups.
 	"Changes": true,
+	// MCP over HTTP's bearer token (ADR 0057), for Settings' 复制令牌 and 更换令牌: programs
+	// read it from <dataDir>/mcp-http-token (godwit mcp token), and an mcp-role client never
+	// gets it.
+	"MCPHTTPToken": true, "RotateMCPHTTPToken": true,
 }
 
 // Expose picks the *core.Service methods callable by the full role: every

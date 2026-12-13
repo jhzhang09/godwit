@@ -7,11 +7,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/godwit-email/godwit/core"
 	"github.com/godwit-email/godwit/internal/i18n"
 	"github.com/godwit-email/godwit/internal/icons"
 	"github.com/godwit-email/godwit/internal/kit"
+	"github.com/godwit-email/godwit/internal/live"
 	"github.com/godwit-email/godwit/internal/smime"
 	"github.com/godwit-email/godwit/internal/theme"
 )
@@ -249,19 +251,20 @@ func formatCertUsages(keyUsages, extKeyUsages []string) string {
 	return strings.Join(parts, " · ")
 }
 
-func certDetailRow(c *ui.Context, label, val, sub string, mono bool) {
+func certDetailRow(label, val, sub string, mono bool) {
 	if val == "" {
 		return
 	}
-	t, th := theme.Of(c), c.Theme()
-	ui.Column(c).FillWidth().Gap(th.Space(0.5)).Children(func() {
-		kit.Text(c, label, t.Text.Xs).TextColor(t.Muted)
-		txt := kit.Text(c, val, t.Text.Xs).FontWeight(500).Selectable()
+	c := ui.Current()
+	t, th := theme.Of(), ui.Untrack(c.Theme)
+	ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(0.5))).Children(func() {
+		kit.Text(label, t.Text.Xs).Style(style.TextColor(t.Muted))
+		txt := kit.Text(val, t.Text.Xs).Style(style.FontWeight(500)).Selectable()
 		if mono {
-			txt.Font(theme.Mono)
+			txt.Style(style.Font(theme.Mono))
 		}
 		if sub != "" && sub != val {
-			kit.Text(c, sub, t.Text.Xs).TextColor(t.Muted).Selectable()
+			kit.Text(sub, t.Text.Xs).Style(style.TextColor(t.Muted)).Selectable()
 		}
 	})
 }
@@ -276,49 +279,51 @@ func formatCertValidity(notBefore, notAfter time.Time) string {
 	return ""
 }
 
-func certDNDetailRow(c *ui.Context, label, primary string, attrs []smime.CertDNAttr, fallbackDN string) {
+func certDNDetailRow(label, primary string, attrs []smime.CertDNAttr, fallbackDN string) {
 	if primary == "" && len(attrs) == 0 && fallbackDN == "" {
 		return
 	}
-	t, th := theme.Of(c), c.Theme()
-	ui.Column(c).FillWidth().Gap(th.Space(0.75)).Children(func() {
-		kit.Text(c, label, t.Text.Xs).TextColor(t.Muted)
+	c := ui.Current()
+	t, th := theme.Of(), ui.Untrack(c.Theme)
+	ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(0.75))).Children(func() {
+		kit.Text(label, t.Text.Xs).Style(style.TextColor(t.Muted))
 		if primary != "" {
-			kit.Text(c, primary, t.Text.Xs).FontWeight(500).Selectable()
+			kit.Text(primary, t.Text.Xs).Style(style.FontWeight(500)).Selectable()
 		}
 		if len(attrs) > 0 {
-			ui.Column(c).FillWidth().Gap(th.Space(0.5)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(0.5))).Children(func() {
 				for _, attr := range attrs {
-					ui.Row(c).FillWidth().Gap(th.Space(2)).AlignItems(ui.Start).Children(func() {
-						kit.Text(c, attr.Key, t.Text.Xs).Font(theme.Mono).TextColor(t.Muted).MinWidth(92).Shrink(0)
-						kit.Text(c, attr.Value, t.Text.Xs).TextColor(t.Muted).Grow(1).Shrink(1).Selectable()
+					ui.Row().Style(style.Width(style.Fill), style.Gap(th.Space(2)), style.Align(style.Start)).Children(func() {
+						kit.Text(attr.Key, t.Text.Xs).Style(style.Font(theme.Mono), style.TextColor(t.Muted), style.MinWidth(92), style.NoShrink(true))
+						kit.Text(attr.Value, t.Text.Xs).Style(style.TextColor(t.Muted), style.Grow(1), style.Shrink(1)).Selectable()
 					})
 				}
 			})
 		} else if fallbackDN != "" && fallbackDN != primary {
-			kit.Text(c, fallbackDN, t.Text.Xs).TextColor(t.Muted).Selectable()
+			kit.Text(fallbackDN, t.Text.Xs).Style(style.TextColor(t.Muted)).Selectable()
 		}
 	})
 }
 
-func (a *App) smimeCertDialog(c *ui.Context) {
+func (a *App) smimeCertDialog() {
 	if !a.smimeCertOpen {
 		return
 	}
+	c := ui.Current()
 	v := a.smimeCert
-	t, th := theme.Of(c), c.Theme()
+	t, th := theme.Of(), ui.Untrack(c.Theme)
 	firstEmail := ""
 	if len(v.Emails) > 0 {
 		firstEmail = v.Emails[0]
 	}
 	desc := cmp.Or(v.Subject, firstEmail)
 
-	kit.Dialog(c, &a.smimeCertOpen, i18n.T("smime.cert.detail_title"), kit.DialogOpts{
+	kit.Dialog(live.Sig(&a.smimeCertOpen), i18n.T("smime.cert.detail_title"), kit.DialogOpts{
 		Size:  kit.DialogMd,
 		Desc:  desc,
 		Close: i18n.T("common.close"),
 	}, func() {
-		ui.Column(c).FillWidth().Gap(th.Space(3)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(3))).Children(func() {
 			tone, icon, statusColor, statusKey := kit.ToneWarning, "triangle-alert", t.WarningText, "smime.cert.status_untrusted"
 			if v.Verified {
 				tone, icon, statusColor, statusKey = kit.ToneSuccess, "circle-check", t.SuccessText, "smime.cert.status_verified"
@@ -333,54 +338,54 @@ func (a *App) smimeCertDialog(c *ui.Context) {
 					(v.NotAfter.IsZero() || !v.SigningTime.After(v.NotAfter))
 			}
 
-			kit.Block(c, ui.Column(c), tone).FillWidth().Padding(th.Space(2.5), th.Space(3)).Gap(th.Space(1)).Children(func() {
-				ui.Row(c).FillWidth().Gap(th.Space(2)).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icons.Get(icon)).Size(theme.IconSm, theme.IconSm).TextColor(statusColor)
-					kit.Text(c, i18n.T(statusKey), t.Text.Sm).FontWeight(500).TextColor(statusColor).Grow(1).Shrink(1)
+			kit.Block(ui.Column(), tone).Style(style.Width(style.Fill), style.Padding(th.Space(2.5), th.Space(3)), style.Gap(th.Space(1))).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(th.Space(2)), style.Align(style.Center)).Children(func() {
+					ui.Icon(icons.Get(icon)).Style(style.Width(theme.IconSm), style.Height(theme.IconSm), style.TextColor(statusColor))
+					kit.Text(i18n.T(statusKey), t.Text.Sm).Style(style.FontWeight(500), style.TextColor(statusColor), style.Grow(1), style.Shrink(1))
 				})
 				if (v.Verified || v.Trusted) && len(v.Chain) > 1 && v.Chain[0].Role == "root" {
-					kit.Text(c, i18n.Tf("smime.cert.trusted_via_root", cmp.Or(v.Chain[0].Subject, v.Chain[0].Issuer)), t.Text.Xs).TextColor(statusColor).Selectable()
+					kit.Text(i18n.Tf("smime.cert.trusted_via_root", cmp.Or(v.Chain[0].Subject, v.Chain[0].Issuer)), t.Text.Xs).Style(style.TextColor(statusColor)).Selectable()
 				}
 				if v.StatusError != "" && !v.Verified && !v.Trusted {
-					kit.Text(c, v.StatusError, t.Text.Xs).TextColor(statusColor).Selectable()
+					kit.Text(v.StatusError, t.Text.Xs).Style(style.TextColor(statusColor)).Selectable()
 				}
 			})
 
-			kit.Block(c, ui.Column(c), kit.ToneOutline).FillWidth().Padding(th.Space(2.5), th.Space(3)).Gap(th.Space(2.5)).Children(func() {
-				certDNDetailRow(c, i18n.T("smime.cert.field_subject"), cmp.Or(v.Subject, firstEmail), v.SubjectAttrs, v.SubjectDN)
+			kit.Block(ui.Column(), kit.ToneOutline).Style(style.Width(style.Fill), style.Padding(th.Space(2.5), th.Space(3)), style.Gap(th.Space(2.5))).Children(func() {
+				certDNDetailRow(i18n.T("smime.cert.field_subject"), cmp.Or(v.Subject, firstEmail), v.SubjectAttrs, v.SubjectDN)
 				if len(v.Emails) > 0 {
-					certDetailRow(c, i18n.T("smime.cert.field_email"), strings.Join(v.Emails, ", "), "", false)
+					certDetailRow(i18n.T("smime.cert.field_email"), strings.Join(v.Emails, ", "), "", false)
 				}
-				certDNDetailRow(c, i18n.T("smime.cert.field_issuer"), v.Issuer, v.IssuerAttrs, v.IssuerDN)
+				certDNDetailRow(i18n.T("smime.cert.field_issuer"), v.Issuer, v.IssuerAttrs, v.IssuerDN)
 				if validity := formatCertValidity(v.NotBefore, v.NotAfter); validity != "" {
-					ui.Column(c).FillWidth().Gap(th.Space(0.5)).Children(func() {
-						kit.Text(c, i18n.T("smime.cert.field_validity"), t.Text.Xs).TextColor(t.Muted)
-						ui.Row(c).FillWidth().Wrap().Gap(th.Space(1.5)).AlignItems(ui.Center).Children(func() {
-							kit.Text(c, validity, t.Text.Xs).FontWeight(500).Selectable()
+					ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(0.5))).Children(func() {
+						kit.Text(i18n.T("smime.cert.field_validity"), t.Text.Xs).Style(style.TextColor(t.Muted))
+						ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(th.Space(1.5)), style.Align(style.Center)).Children(func() {
+							kit.Text(validity, t.Text.Xs).Style(style.FontWeight(500)).Selectable()
 							if expired {
 								badgeTone := kit.BadgeDanger
 								if hasSigTime && validAtSig {
 									badgeTone = kit.BadgeWarning
 								}
-								kit.BadgeWith(c, i18n.T("smime.cert.status_expired"), kit.BadgeOpts{Tone: badgeTone})
+								kit.BadgeWith(i18n.T("smime.cert.status_expired"), kit.BadgeOpts{Tone: badgeTone})
 							}
 						})
 						if hasSigTime {
 							sigTimeStr := v.SigningTime.Local().Format("2006-01-02 15:04")
 							if !validAtSig {
-								kit.Text(c, i18n.Tf("smime.cert.invalid_at_signing", sigTimeStr), t.Text.Xs).TextColor(t.DangerText).Selectable()
+								kit.Text(i18n.Tf("smime.cert.invalid_at_signing", sigTimeStr), t.Text.Xs).Style(style.TextColor(t.DangerText)).Selectable()
 							} else if expired {
-								kit.Text(c, i18n.Tf("smime.cert.valid_at_signing", sigTimeStr), t.Text.Xs).TextColor(t.Muted).Selectable()
+								kit.Text(i18n.Tf("smime.cert.valid_at_signing", sigTimeStr), t.Text.Xs).Style(style.TextColor(t.Muted)).Selectable()
 							}
 						}
 					})
 				}
-				certDetailRow(c, i18n.T("smime.cert.field_source"), v.SourceLabel, "", false)
+				certDetailRow(i18n.T("smime.cert.field_source"), v.SourceLabel, "", false)
 			})
 
 			if len(v.Chain) > 1 {
-				kit.Block(c, ui.Column(c), kit.ToneOutline).FillWidth().Padding(th.Space(2.5), th.Space(3)).Gap(th.Space(2)).Children(func() {
-					kit.Text(c, i18n.T("smime.cert.chain"), t.Text.Xs).TextColor(t.Muted)
+				kit.Block(ui.Column(), kit.ToneOutline).Style(style.Width(style.Fill), style.Padding(th.Space(2.5), th.Space(3)), style.Gap(th.Space(2))).Children(func() {
+					kit.Text(i18n.T("smime.cert.chain"), t.Text.Xs).Style(style.TextColor(t.Muted))
 					for i, node := range v.Chain {
 						indent := float32(i) * th.Space(3)
 						nodeStatus := node.Status
@@ -392,7 +397,7 @@ func (a *App) smimeCertDialog(c *ui.Context) {
 							}
 						}
 						var statusIcon string
-						var statusIconColor ui.Color
+						var statusIconColor style.Color
 						var statusTone kit.BadgeTone
 						var statusBadgeKey string
 						switch nodeStatus {
@@ -427,30 +432,30 @@ func (a *App) smimeCertDialog(c *ui.Context) {
 								statusBadgeKey = "smime.cert.node_untrusted"
 							}
 						}
-						ui.Column(c).FillWidth().Padding(0, 0, 0, indent).Gap(th.Space(0.5)).Children(func() {
-							ui.Row(c).FillWidth().Wrap().Gap(th.Space(1.5)).AlignItems(ui.Center).Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, 0, indent), style.Gap(th.Space(0.5))).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(th.Space(1.5)), style.Align(style.Center)).Children(func() {
 								prefix := ""
 								if i > 0 {
 									prefix = "└─ "
 								}
 								name := cmp.Or(node.Subject, node.Issuer)
 								if prefix != "" {
-									kit.Text(c, prefix, t.Text.Xs).TextColor(t.Muted)
+									kit.Text(prefix, t.Text.Xs).Style(style.TextColor(t.Muted))
 								}
-								ui.Icon(c, icons.Get(statusIcon)).Size(theme.IconXs, theme.IconXs).TextColor(statusIconColor)
-								kit.Text(c, name, t.Text.Xs).FontWeight(500).Selectable()
-								kit.BadgeWith(c, certChainRoleLabel(node.Role), kit.BadgeOpts{Tone: kit.BadgeOutline, Muted: true})
-								kit.BadgeWith(c, i18n.T(statusBadgeKey), kit.BadgeOpts{Tone: statusTone})
+								ui.Icon(icons.Get(statusIcon)).Style(style.Width(theme.IconXs), style.Height(theme.IconXs), style.TextColor(statusIconColor))
+								kit.Text(name, t.Text.Xs).Style(style.FontWeight(500)).Selectable()
+								kit.BadgeWith(certChainRoleLabel(node.Role), kit.BadgeOpts{Tone: kit.BadgeOutline, Muted: true})
+								kit.BadgeWith(i18n.T(statusBadgeKey), kit.BadgeOpts{Tone: statusTone})
 							})
 							subPad := float32(0)
 							if i > 0 {
 								subPad = th.Space(3)
 							}
 							if node.PublicKeyAlgo != "" {
-								kit.Text(c, node.PublicKeyAlgo, t.Text.Xs).TextColor(t.Muted).Padding(0, 0, 0, subPad)
+								kit.Text(node.PublicKeyAlgo, t.Text.Xs).Style(style.TextColor(t.Muted), style.Padding(0, 0, 0, subPad))
 							}
 							if len(node.Issues) > 0 {
-								kit.Text(c, core.FormatTrustIssues(node.Issues), t.Text.Xs).TextColor(t.DangerText).Padding(0, 0, 0, subPad).Selectable()
+								kit.Text(core.FormatTrustIssues(node.Issues), t.Text.Xs).Style(style.TextColor(t.DangerText), style.Padding(0, 0, 0, subPad)).Selectable()
 							}
 						})
 					}
@@ -461,59 +466,62 @@ func (a *App) smimeCertDialog(c *ui.Context) {
 			sha1Colon := formatFingerprintHex(v.SHA1)
 			usages := formatCertUsages(v.KeyUsages, v.ExtKeyUsages)
 			if v.SerialNumber != "" || v.PublicKeyAlgo != "" || v.SignatureAlgo != "" || usages != "" || sha256Colon != "" || sha1Colon != "" {
-				kit.Block(c, ui.Column(c), kit.ToneOutline).FillWidth().Padding(th.Space(2.5), th.Space(3)).Gap(th.Space(2.5)).Children(func() {
-					certDetailRow(c, i18n.T("smime.cert.field_serial"), v.SerialNumber, "", true)
-					certDetailRow(c, i18n.T("smime.cert.field_pubkey"), v.PublicKeyAlgo, "", false)
-					certDetailRow(c, i18n.T("smime.cert.field_sigalg"), v.SignatureAlgo, "", false)
-					certDetailRow(c, i18n.T("smime.cert.field_usage"), usages, "", false)
+				kit.Block(ui.Column(), kit.ToneOutline).Style(style.Width(style.Fill), style.Padding(th.Space(2.5), th.Space(3)), style.Gap(th.Space(2.5))).Children(func() {
+					certDetailRow(i18n.T("smime.cert.field_serial"), v.SerialNumber, "", true)
+					certDetailRow(i18n.T("smime.cert.field_pubkey"), v.PublicKeyAlgo, "", false)
+					certDetailRow(i18n.T("smime.cert.field_sigalg"), v.SignatureAlgo, "", false)
+					certDetailRow(i18n.T("smime.cert.field_usage"), usages, "", false)
 					if sha256Colon != "" {
-						ui.Column(c).FillWidth().Gap(th.Space(0.5)).Children(func() {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-								kit.Text(c, i18n.T("smime.cert.field_sha256"), t.Text.Xs).TextColor(t.Muted).Grow(1)
-								if kit.Button(c, i18n.T("smime.cert.copy_fp"), kit.ButtonOpts{Variant: kit.Ghost, Size: kit.SizeXs, Icon: "copy"}).Clicked() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(0.5))).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+								kit.Text(i18n.T("smime.cert.field_sha256"), t.Text.Xs).Style(style.TextColor(t.Muted), style.Grow(1))
+								kit.Button(i18n.T("smime.cert.copy_fp"), kit.ButtonOpts{Variant: kit.Ghost, Size: kit.SizeXs, Icon: "copy"}).OnClick(func() {
+									defer live.Bump()
 									c.WriteClipboard(sha256Colon)
 									a.toastAs(kit.ToastSuccess, i18n.T("smime.cert.copied"))
-								}
+								})
 							})
-							kit.Text(c, sha256Colon, t.Text.Xs).Font(theme.Mono).Selectable()
+							kit.Text(sha256Colon, t.Text.Xs).Style(style.Font(theme.Mono)).Selectable()
 						})
 					}
-					certDetailRow(c, i18n.T("smime.cert.field_sha1"), sha1Colon, "", true)
+					certDetailRow(i18n.T("smime.cert.field_sha1"), sha1Colon, "", true)
 				})
 			}
 		})
 	}, func() {
-		if kit.Button(c, i18n.T("common.close"), kit.ButtonOpts{}).AutoFocus().Clicked() {
+		kit.Button(i18n.T("common.close"), kit.ButtonOpts{}).AutoFocus().OnClick(func() {
+			defer live.Bump()
 			a.smimeCertOpen = false
-		}
+		})
 	})
 }
 
-func (a *App) smimeEncryptDialog(c *ui.Context) {
+func (a *App) smimeEncryptDialog() {
 	if !a.smimeEncryptOpen {
 		return
 	}
+	c := ui.Current()
 	v := a.smimeEncrypt
-	t, th := theme.Of(c), c.Theme()
+	t, th := theme.Of(), ui.Untrack(c.Theme)
 
-	kit.Dialog(c, &a.smimeEncryptOpen, i18n.T("smime.encrypt_detail.title"), kit.DialogOpts{
+	kit.Dialog(live.Sig(&a.smimeEncryptOpen), i18n.T("smime.encrypt_detail.title"), kit.DialogOpts{
 		Size:  kit.DialogMd,
 		Desc:  v.Subject,
 		Close: i18n.T("common.close"),
 	}, func() {
-		ui.Column(c).FillWidth().Gap(th.Space(3)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(3))).Children(func() {
 			subKey := "smime.encrypt_detail.no_sig"
 			structKey := "smime.encrypt_detail.structure_enc_only"
 			if v.HasSignature {
 				subKey = "smime.encrypt_detail.with_sig"
 				structKey = "smime.encrypt_detail.structure_signed_enc"
 			}
-			kit.Block(c, ui.Column(c), kit.ToneSuccess).FillWidth().Padding(th.Space(2.5), th.Space(3)).Gap(th.Space(1)).Children(func() {
-				ui.Row(c).FillWidth().Gap(th.Space(2)).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icons.Get("lock")).Size(theme.IconSm, theme.IconSm).TextColor(t.SuccessText)
-					kit.Text(c, i18n.T("smime.encrypt_detail.status_ok"), t.Text.Sm).FontWeight(500).TextColor(t.SuccessText).Grow(1).Shrink(1)
+			kit.Block(ui.Column(), kit.ToneSuccess).Style(style.Width(style.Fill), style.Padding(th.Space(2.5), th.Space(3)), style.Gap(th.Space(1))).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(th.Space(2)), style.Align(style.Center)).Children(func() {
+					ui.Icon(icons.Get("lock")).Style(style.Width(theme.IconSm), style.Height(theme.IconSm), style.TextColor(t.SuccessText))
+					kit.Text(i18n.T("smime.encrypt_detail.status_ok"), t.Text.Sm).Style(style.FontWeight(500), style.TextColor(t.SuccessText), style.Grow(1), style.Shrink(1))
 				})
-				kit.Text(c, i18n.T(subKey), t.Text.Xs).TextColor(t.SuccessText)
+				kit.Text(i18n.T(subKey), t.Text.Xs).Style(style.TextColor(t.SuccessText))
 			})
 
 			methodLabel := i18n.T("smime.encrypt_detail.method_local")
@@ -523,16 +531,16 @@ func (a *App) smimeEncryptDialog(c *ui.Context) {
 				methodLabel = i18n.T("smime.encrypt_detail.method_software")
 			}
 
-			kit.Block(c, ui.Column(c), kit.ToneOutline).FillWidth().Padding(th.Space(2.5), th.Space(3)).Gap(th.Space(2.5)).Children(func() {
-				certDetailRow(c, i18n.T("smime.encrypt_detail.method"), methodLabel, "", false)
-				certDetailRow(c, i18n.T("smime.encrypt_detail.structure"), i18n.T(structKey), "", false)
-				certDetailRow(c, i18n.T("smime.encrypt_detail.cipher"), v.ContentCipher, "", true)
-				certDetailRow(c, i18n.T("smime.encrypt_detail.key_algo"), v.KeyEncryptionAlgo, "", false)
+			kit.Block(ui.Column(), kit.ToneOutline).Style(style.Width(style.Fill), style.Padding(th.Space(2.5), th.Space(3)), style.Gap(th.Space(2.5))).Children(func() {
+				certDetailRow(i18n.T("smime.encrypt_detail.method"), methodLabel, "", false)
+				certDetailRow(i18n.T("smime.encrypt_detail.structure"), i18n.T(structKey), "", false)
+				certDetailRow(i18n.T("smime.encrypt_detail.cipher"), v.ContentCipher, "", true)
+				certDetailRow(i18n.T("smime.encrypt_detail.key_algo"), v.KeyEncryptionAlgo, "", false)
 				if v.RecipientCount > 0 {
-					certDetailRow(c, i18n.T("smime.encrypt_detail.recipients"), i18n.Tf("smime.encrypt_detail.recipients_count", strconv.Itoa(v.RecipientCount)), "", false)
+					certDetailRow(i18n.T("smime.encrypt_detail.recipients"), i18n.Tf("smime.encrypt_detail.recipients_count", strconv.Itoa(v.RecipientCount)), "", false)
 				}
 				if v.AttachmentCount > 0 {
-					certDetailRow(c, i18n.T("smime.encrypt_detail.attachments"), i18n.Tf("smime.encrypt_detail.attachments_count", strconv.Itoa(v.AttachmentCount)), "", false)
+					certDetailRow(i18n.T("smime.encrypt_detail.attachments"), i18n.Tf("smime.encrypt_detail.attachments_count", strconv.Itoa(v.AttachmentCount)), "", false)
 				}
 			})
 
@@ -542,30 +550,32 @@ func (a *App) smimeEncryptDialog(c *ui.Context) {
 				if v.Hardware {
 					src = i18n.T("smime.cert.hardware")
 				}
-				kit.Block(c, ui.Column(c), kit.ToneOutline).FillWidth().Padding(th.Space(2.5), th.Space(3)).Gap(th.Space(2)).Children(func() {
-					kit.Text(c, i18n.T("smime.encrypt_detail.cert_heading"), t.Text.Xs).TextColor(t.Muted)
+				kit.Block(ui.Column(), kit.ToneOutline).Style(style.Width(style.Fill), style.Padding(th.Space(2.5), th.Space(3)), style.Gap(th.Space(2))).Children(func() {
+					kit.Text(i18n.T("smime.encrypt_detail.cert_heading"), t.Text.Xs).Style(style.TextColor(t.Muted))
 					firstEmail := ""
 					if len(dc.Emails) > 0 {
 						firstEmail = dc.Emails[0]
 					}
-					certDetailRow(c, i18n.T("smime.cert.field_subject"), cmp.Or(dc.Subject, firstEmail), "", false)
+					certDetailRow(i18n.T("smime.cert.field_subject"), cmp.Or(dc.Subject, firstEmail), "", false)
 					if len(dc.Emails) > 0 {
-						certDetailRow(c, i18n.T("smime.cert.field_email"), strings.Join(dc.Emails, ", "), "", false)
+						certDetailRow(i18n.T("smime.cert.field_email"), strings.Join(dc.Emails, ", "), "", false)
 					}
-					certDetailRow(c, i18n.T("smime.cert.field_issuer"), dc.Issuer, "", false)
-					certDetailRow(c, i18n.T("smime.cert.field_validity"), formatCertValidity(dc.NotBefore, dc.NotAfter), "", false)
-					ui.Row(c).Children(func() {
-						if kit.Button(c, i18n.T("smime.encrypt_detail.view_cert"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).Clicked() {
+					certDetailRow(i18n.T("smime.cert.field_issuer"), dc.Issuer, "", false)
+					certDetailRow(i18n.T("smime.cert.field_validity"), formatCertValidity(dc.NotBefore, dc.NotAfter), "", false)
+					ui.Row().Children(func() {
+						kit.Button(i18n.T("smime.encrypt_detail.view_cert"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).OnClick(func() {
+							defer live.Bump()
 							a.openSMIMECertDialog(certViewFromDetails(dc, false, true, src, "", nil))
-						}
+						})
 					})
 				})
 			}
 		})
 	}, func() {
-		if kit.Button(c, i18n.T("common.close"), kit.ButtonOpts{}).AutoFocus().Clicked() {
+		kit.Button(i18n.T("common.close"), kit.ButtonOpts{}).AutoFocus().OnClick(func() {
+			defer live.Bump()
 			a.smimeEncryptOpen = false
-		}
+		})
 	})
 }
 
@@ -582,49 +592,50 @@ func sigFormatLabel(format string) string {
 	}
 }
 
-func (a *App) smimeSigDialog(c *ui.Context) {
+func (a *App) smimeSigDialog() {
 	if !a.smimeSigOpen {
 		return
 	}
+	c := ui.Current()
 	v := a.smimeSig
-	t, th := theme.Of(c), c.Theme()
+	t, th := theme.Of(), ui.Untrack(c.Theme)
 	desc := cmp.Or(v.Signer, v.ClaimedFrom, v.Subject)
 
-	kit.Dialog(c, &a.smimeSigOpen, i18n.T("smime.sig_detail.title"), kit.DialogOpts{
+	kit.Dialog(live.Sig(&a.smimeSigOpen), i18n.T("smime.sig_detail.title"), kit.DialogOpts{
 		Size:  kit.DialogMd,
 		Desc:  desc,
 		Close: i18n.T("common.close"),
 	}, func() {
-		ui.Column(c).FillWidth().Gap(th.Space(3)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(3))).Children(func() {
 			tone, icon, statusColor, statusKey := kit.ToneWarning, "triangle-alert", t.WarningText, "smime.sig_detail.status_fail"
 			if v.Verified {
 				tone, icon, statusColor, statusKey = kit.ToneSuccess, "circle-check", t.SuccessText, "smime.sig_detail.status_ok"
 			}
-			kit.Block(c, ui.Column(c), tone).FillWidth().Padding(th.Space(2.5), th.Space(3)).Gap(th.Space(1)).Children(func() {
-				ui.Row(c).FillWidth().Gap(th.Space(2)).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icons.Get(icon)).Size(theme.IconSm, theme.IconSm).TextColor(statusColor)
-					kit.Text(c, i18n.T(statusKey), t.Text.Sm).FontWeight(500).TextColor(statusColor).Grow(1).Shrink(1)
+			kit.Block(ui.Column(), tone).Style(style.Width(style.Fill), style.Padding(th.Space(2.5), th.Space(3)), style.Gap(th.Space(1))).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(th.Space(2)), style.Align(style.Center)).Children(func() {
+					ui.Icon(icons.Get(icon)).Style(style.Width(theme.IconSm), style.Height(theme.IconSm), style.TextColor(statusColor))
+					kit.Text(i18n.T(statusKey), t.Text.Sm).Style(style.FontWeight(500), style.TextColor(statusColor), style.Grow(1), style.Shrink(1))
 				})
 				if v.Verified && len(v.Chain) > 1 && v.Chain[0].Role == "root" {
-					kit.Text(c, i18n.Tf("smime.cert.trusted_via_root", cmp.Or(v.Chain[0].Subject, v.Chain[0].Issuer)), t.Text.Xs).TextColor(statusColor).Selectable()
+					kit.Text(i18n.Tf("smime.cert.trusted_via_root", cmp.Or(v.Chain[0].Subject, v.Chain[0].Issuer)), t.Text.Xs).Style(style.TextColor(statusColor)).Selectable()
 				}
 				if !v.Verified && v.StatusError != "" {
-					kit.Text(c, v.StatusError, t.Text.Xs).TextColor(statusColor).Selectable()
+					kit.Text(v.StatusError, t.Text.Xs).Style(style.TextColor(statusColor)).Selectable()
 				}
 			})
 
 			checkRow := func(title string, badgeTone kit.BadgeTone, badgeKey, detail string) {
-				ui.Column(c).FillWidth().Gap(th.Space(0.5)).Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(th.Space(2)).Children(func() {
-						kit.Text(c, title, t.Text.Xs).FontWeight(500).Grow(1).Shrink(1)
-						kit.BadgeWith(c, i18n.T(badgeKey), kit.BadgeOpts{Tone: badgeTone})
+				ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(0.5))).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(th.Space(2))).Children(func() {
+						kit.Text(title, t.Text.Xs).Style(style.FontWeight(500), style.Grow(1), style.Shrink(1))
+						kit.BadgeWith(i18n.T(badgeKey), kit.BadgeOpts{Tone: badgeTone})
 					})
-					kit.Text(c, detail, t.Text.Xs).TextColor(t.Muted).Selectable()
+					kit.Text(detail, t.Text.Xs).Style(style.TextColor(t.Muted)).Selectable()
 				})
 			}
 
-			kit.Block(c, ui.Column(c), kit.ToneOutline).FillWidth().Padding(th.Space(2.5), th.Space(3)).Gap(th.Space(2)).Children(func() {
-				kit.Text(c, i18n.T("smime.sig_detail.checks"), t.Text.Xs).TextColor(t.Muted)
+			kit.Block(ui.Column(), kit.ToneOutline).Style(style.Width(style.Fill), style.Padding(th.Space(2.5), th.Space(3)), style.Gap(th.Space(2))).Children(func() {
+				kit.Text(i18n.T("smime.sig_detail.checks"), t.Text.Xs).Style(style.TextColor(t.Muted))
 				if v.CryptOK {
 					checkRow(i18n.T("smime.sig_detail.check_integrity"), kit.BadgeSuccess, "smime.sig_detail.badge_pass", i18n.T("smime.sig_detail.check_integrity_ok"))
 				} else {
@@ -655,7 +666,7 @@ func (a *App) smimeSigDialog(c *ui.Context) {
 				if v.WeakKeyCompat {
 					policyText = i18n.T("smime.sig_detail.policy_weak_compat")
 				}
-				certDetailRow(c, i18n.T("smime.sig_detail.policy"), policyText, "", false)
+				certDetailRow(i18n.T("smime.sig_detail.policy"), policyText, "", false)
 			})
 
 			sigTimeStr := ""
@@ -664,26 +675,28 @@ func (a *App) smimeSigDialog(c *ui.Context) {
 			}
 			formatStr := sigFormatLabel(v.Format)
 			if v.Signer != "" || formatStr != "" || v.DigestAlgo != "" || v.SignatureAlgo != "" || sigTimeStr != "" {
-				kit.Block(c, ui.Column(c), kit.ToneOutline).FillWidth().Padding(th.Space(2.5), th.Space(3)).Gap(th.Space(2.5)).Children(func() {
-					certDetailRow(c, i18n.T("smime.sig_detail.field_signer"), v.Signer, "", false)
-					certDetailRow(c, i18n.T("smime.sig_detail.field_format"), formatStr, "", false)
-					certDetailRow(c, i18n.T("smime.sig_detail.field_digest"), v.DigestAlgo, "", true)
-					certDetailRow(c, i18n.T("smime.sig_detail.field_sigalg"), v.SignatureAlgo, "", true)
-					certDetailRow(c, i18n.T("smime.sig_detail.field_time"), sigTimeStr, "", false)
+				kit.Block(ui.Column(), kit.ToneOutline).Style(style.Width(style.Fill), style.Padding(th.Space(2.5), th.Space(3)), style.Gap(th.Space(2.5))).Children(func() {
+					certDetailRow(i18n.T("smime.sig_detail.field_signer"), v.Signer, "", false)
+					certDetailRow(i18n.T("smime.sig_detail.field_format"), formatStr, "", false)
+					certDetailRow(i18n.T("smime.sig_detail.field_digest"), v.DigestAlgo, "", true)
+					certDetailRow(i18n.T("smime.sig_detail.field_sigalg"), v.SignatureAlgo, "", true)
+					certDetailRow(i18n.T("smime.sig_detail.field_time"), sigTimeStr, "", false)
 				})
 			}
 		})
 	}, func() {
 		if v.SignerCert != nil {
 			cert := *v.SignerCert
-			if kit.Button(c, i18n.T("smime.cert.view"), kit.ButtonOpts{Variant: kit.Outline}).Clicked() {
+			kit.Button(i18n.T("smime.cert.view"), kit.ButtonOpts{Variant: kit.Outline}).OnClick(func() {
+				defer live.Bump()
 				cv := certViewFromDetails(cert, v.Verified, v.Verified, "", v.StatusError, v.Chain)
 				cv.SigningTime = v.SigningTime
 				a.openSMIMECertDialog(cv)
-			}
+			})
 		}
-		if kit.Button(c, i18n.T("common.close"), kit.ButtonOpts{}).AutoFocus().Clicked() {
+		kit.Button(i18n.T("common.close"), kit.ButtonOpts{}).AutoFocus().OnClick(func() {
+			defer live.Bump()
 			a.smimeSigOpen = false
-		}
+		})
 	})
 }

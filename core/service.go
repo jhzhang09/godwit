@@ -120,6 +120,9 @@ type Options struct {
 	// TrayShown reports whether the backend's tray shows Godwit's icon; nil:
 	// it has none (no graphical session).
 	TrayShown func() bool
+	// MCPHTTPStatus reports the MCP endpoint over HTTP (ADR 0057) the
+	// backend serves; nil: this process serves none (MCPHTTPUnavailable).
+	MCPHTTPStatus func() MCPHTTPStatus
 	// StopUIBackend shuts this backend down through its usual close path; set
 	// when the interface started it (ADR 0038). nil: the user started it, and
 	// the ui role's StopUIBackend is refused.
@@ -512,6 +515,7 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	s.startAddressBookSync()
 	perftrace.Mark("core.address_books")
 	s.startSimpleLogin()
+	s.startAppleRelay()
 	if err := s.ledger.recover(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -803,13 +807,23 @@ func (s *Service) keepConn(id int64, k *downloadConn) {
 // notification, and every other folder would cost a round each. Turning it
 // off wakes every worker so the folders catch up at once. SyncNow is never
 // narrowed: a sync the user asks for is whole.
-func (s *Service) SetInboxOnly(on bool) {
+func (s *Service) SetInboxOnly(on bool) { s.setInboxOnly(on, 0) }
+
+// setInboxOnly is SetInboxOnly whose catch-up leaves out an account whose
+// last sync of every folder ended less than fresh ago: the window coming to
+// the front (focusCatchUp), which happens far more often than its folders
+// change. Their full rounds come when due, and SyncNow is never held back.
+func (s *Service) setInboxOnly(on bool, fresh time.Duration) {
 	if s.inboxRounds.Swap(on) == on || on {
 		return // unchanged, or narrowed: the next rounds follow on their own
 	}
+	now := time.Now()
 	s.workersMu.Lock()
 	defer s.workersMu.Unlock()
 	for _, w := range s.workers {
+		if at := w.fullAt.Load(); fresh > 0 && at != 0 && now.Sub(time.Unix(0, at)) < fresh {
+			continue
+		}
 		w.full.Store(true)
 		select {
 		case w.wake <- struct{}{}:
@@ -836,8 +850,18 @@ func (s *Service) SyncNow(ctx context.Context, accountID int64) error {
 	return s.syncNow(ctx, accountID, true, nil)
 }
 
+// quietRound is how long a background round runs before it says so
+// (SyncStarted): a routine round, as an IDLE wake's or a local change's,
+// ends sooner and the sync status goes on showing when the account last
+// synced. One that runs longer is fetching something the user may wait for,
+// or the server is slow, and shows as syncing until it ends. Tests lower it.
+var quietRound = 3 * time.Second
+
 // syncNow is SyncNow for the worker (explicit false), fetching only the
-// folders in only (nil: all). A cancelled sync is a shutdown, not a failure.
+// folders in only (nil: all). An explicit sync says SyncStarted once it has
+// the account; a worker's round only past quietRound. Either ends with
+// SyncFinished or SyncFailed, which come after any SyncStarted. A cancelled
+// sync is a shutdown, not a failure.
 func (s *Service) syncNow(ctx context.Context, accountID int64, explicit bool, only []backend.FolderRef) error {
 	unlock, err := s.lockAccount(ctx, accountID)
 	if err != nil {
@@ -848,15 +872,42 @@ func (s *Service) syncNow(ctx context.Context, accountID int64, explicit bool, o
 	s.securitySyncs++
 	s.securityMu.Unlock()
 	defer func() { s.securityMu.Lock(); s.securitySyncs--; s.securityMu.Unlock() }()
-	s.bus.Publish(events.Event{Type: events.SyncStarted, AccountID: accountID})
+	var mu sync.Mutex // the end waits for a SyncStarted being published
+	ended := false
+	started := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !ended {
+			s.bus.Publish(events.Event{Type: events.SyncStarted, AccountID: accountID})
+		}
+	}
+	end := func(ev events.Event) {
+		mu.Lock()
+		ended = true
+		mu.Unlock()
+		if ev.Type != "" {
+			s.bus.Publish(ev)
+		}
+	}
+	if explicit {
+		started()
+	} else {
+		t := time.AfterFunc(quietRound, started)
+		defer t.Stop()
+	}
 	if err := s.syncAccount(ctx, accountID, explicit, only); err != nil {
+		var ev events.Event
 		if ctx.Err() == nil {
 			// Safe to show: conn never includes server text or the password in login errors.
-			s.bus.Publish(events.Event{Type: events.SyncFailed, AccountID: accountID, Error: err.Error(), Kind: string(conn.Classify(err))})
+			ev = events.Event{Type: events.SyncFailed, AccountID: accountID, Error: err.Error(), Kind: string(conn.Classify(err))}
 		}
+		end(ev)
 		return err
 	}
-	s.bus.Publish(events.Event{Type: events.SyncFinished, AccountID: accountID})
+	if only == nil {
+		s.fullSynced(accountID)
+	}
+	end(events.Event{Type: events.SyncFinished, AccountID: accountID})
 	return nil
 }
 
@@ -1008,7 +1059,10 @@ func (s *Service) syncAccount(ctx context.Context, accountID int64, explicit boo
 			}
 			s.workersMu.Unlock()
 		}
-		s.wakeWorker(accountID) // the backfill yielded: the worker's next round goes on with it
+		// Let the next scheduled poll continue the backfill in paced IMAP mode.
+		if s.imapPollInterval(ctx, accountID) == 0 {
+			s.wakeWorker(accountID)
+		}
 	}
 	if err != nil {
 		if ctx.Err() != nil {

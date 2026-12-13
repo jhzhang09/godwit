@@ -56,9 +56,11 @@ vi.mock("@/mygo", () => ({
     importSMIMECertificate: vi.fn(),
     titleBar: vi.fn(),
     toast: vi.fn(),
+    editing: vi.fn(),
   },
   events: {
     closing: { on: () => () => {} },
+    format: { on: () => () => {} },
     theme: { on: () => () => {} },
     draftChanged: {
       on: (f: () => void) => {
