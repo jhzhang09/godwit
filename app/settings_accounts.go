@@ -747,6 +747,14 @@ func (p *settingsPage) accountView(acc core.Account) {
 	p.accountSignatureView(acc)
 	if smime.Supported() && !acc.ReceiveOnly {
 		p.loadSMIMECerts(acc, false)
+		patchLocal := func(apply func(*core.Account)) {
+			for i := range a.accounts {
+				if a.accounts[i].ID == acc.ID {
+					apply(&a.accounts[i])
+					break
+				}
+			}
+		}
 		settingsSection("S/MIME", "", func() {
 			settingRow(i18n.T("smime.cert"), i18n.T("smime.cert.help"), func() ui.Element {
 				var selEl ui.Element
@@ -755,7 +763,9 @@ func (p *settingsPage) accountView(acc core.Account) {
 					opts := p.smimeCertOptions(acc)
 					selEl = settingPick(i18n.T("smime.cert"), &sel, opts, func() {
 						if sel != acc.SMIMECert {
-							p.patch(acc.ID, core.AccountPatch{SMIMECert: &sel}, nil)
+							val := sel
+							patchLocal(func(ac *core.Account) { ac.SMIMECert = val })
+							p.patch(acc.ID, core.AccountPatch{SMIMECert: &val}, nil)
 						}
 					})
 					if activeID := p.activeSMIMEIdentity(acc); activeID != nil {
@@ -777,22 +787,31 @@ func (p *settingsPage) accountView(acc core.Account) {
 			kit.FieldWith(kit.FieldOpts{Horizontal: true, Switch: live.Sig(&sign)}, i18n.T("smime.sign"), i18n.T("smime.sign.help"), "", nil).OnChange(func() {
 				live.Sync()
 				defer live.Bump()
-				p.patch(acc.ID, core.AccountPatch{SMIMESign: &sign}, nil)
+				val := sign
+				patchLocal(func(ac *core.Account) { ac.SMIMESign = val })
+				p.patch(acc.ID, core.AccountPatch{SMIMESign: &val}, nil)
 			})
 		}, func() {
 			encrypt := acc.SMIMEEncrypt
 			kit.FieldWith(kit.FieldOpts{Horizontal: true, Switch: live.Sig(&encrypt)}, i18n.T("smime.encrypt"), i18n.T("smime.encrypt.help"), "", nil).OnChange(func() {
 				live.Sync()
 				defer live.Bump()
-				p.patch(acc.ID, core.AccountPatch{SMIMEEncrypt: &encrypt}, nil)
+				val := encrypt
+				patchLocal(func(ac *core.Account) { ac.SMIMEEncrypt = val })
+				p.patch(acc.ID, core.AccountPatch{SMIMEEncrypt: &val}, nil)
 			})
 		}, func() {
 			allowWeak := acc.SMIMEAllowWeakKey
 			kit.FieldWith(kit.FieldOpts{Horizontal: true, Switch: live.Sig(&allowWeak)}, i18n.T("smime.allow_weak_key"), i18n.T("smime.allow_weak_key.help"), "", nil).OnChange(func() {
 				live.Sync()
 				defer live.Bump()
-				p.patch(acc.ID, core.AccountPatch{SMIMEAllowWeakKey: &allowWeak}, func(err error) {
+				val := allowWeak
+				patchLocal(func(ac *core.Account) { ac.SMIMEAllowWeakKey = val })
+				p.patch(acc.ID, core.AccountPatch{SMIMEAllowWeakKey: &val}, func(err error) {
 					if err == nil {
+						if a.mail != nil && a.mail.reader != nil {
+							a.mail.reader.invalidateSMIMEForAccount(acc.ID)
+						}
 						p.loadSMIMECerts(acc, true)
 					}
 				})

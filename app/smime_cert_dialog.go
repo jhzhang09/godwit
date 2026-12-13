@@ -306,9 +306,6 @@ func certDNDetailRow(label, primary string, attrs []smime.CertDNAttr, fallbackDN
 }
 
 func (a *App) smimeCertDialog() {
-	if !a.smimeCertOpen {
-		return
-	}
 	c := ui.Current()
 	v := a.smimeCert
 	t, th := theme.Of(), ui.Untrack(c.Theme)
@@ -497,9 +494,6 @@ func (a *App) smimeCertDialog() {
 }
 
 func (a *App) smimeEncryptDialog() {
-	if !a.smimeEncryptOpen {
-		return
-	}
 	c := ui.Current()
 	v := a.smimeEncrypt
 	t, th := theme.Of(), ui.Untrack(c.Theme)
@@ -593,9 +587,6 @@ func sigFormatLabel(format string) string {
 }
 
 func (a *App) smimeSigDialog() {
-	if !a.smimeSigOpen {
-		return
-	}
 	c := ui.Current()
 	v := a.smimeSig
 	t, th := theme.Of(), ui.Untrack(c.Theme)

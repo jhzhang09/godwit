@@ -57,13 +57,15 @@ func (p *htmlPreview) show(a *App, key int64, html string, stillActive func() (s
 		return
 	}
 	p.posted = true
-	a.onUI(func() {
+	a.post(func() {
 		p.posted = false
 		if a.ctx.Err() != nil {
+			live.Typed()
 			return
 		}
 		curHTML, ok := stillActive()
 		if !ok {
+			live.Typed()
 			return
 		}
 		v, closeView, err := a.plat.NewBodyView(key, nil)
@@ -72,6 +74,7 @@ func (p *htmlPreview) show(a *App, key int64, html string, stillActive func() (s
 			if err == nil {
 				closeView(a.ctx.Err() == nil)
 			}
+			live.Typed()
 			return
 		}
 		if err != nil {

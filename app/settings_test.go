@@ -1512,6 +1512,41 @@ func TestAccountDefaultSignature(t *testing.T) {
 	})
 }
 
+// Opening Settings with an empty sub-route ("") falls back to the first account.
+// When that account already has a default signature, sigPrev must create and
+// show its preview cleanly instead of spinning in a live.Bump loop.
+func TestSettingsOpenWithDefaultSignature(t *testing.T) {
+	h, acc := withAccount(t)
+	sig := h.openSignature(0, "Work")
+	text := core.SignatureHTMLPrefix + "<p>Alice at work</p>"
+	if _, err := h.env.Svc.UpdateSignature(context.Background(), sig.ID, core.SignaturePatch{HTML: &text}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.env.Svc.UpdateAccount(context.Background(), acc.ID, core.AccountPatch{SignatureID: &sig.ID}); err != nil {
+		t.Fatal(err)
+	}
+	h.navigate(Route{Page: PageMail, View: core.View{Unified: "inbox"}})
+	h.app.load()
+	h.until("account has default signature", func() bool {
+		return h.account(acc.ID).SignatureID == sig.ID
+	})
+
+	h.openSettings("")
+	h.until("signature preview delivered on default route", func() bool {
+		body := h.plat.secureBody(sigPreviewKey)
+		return strings.Contains(body, "Alice at work")
+	})
+	h.openSettings("general")
+	h.until("signature preview closed on general", func() bool {
+		return h.plat.view(sigPreviewKey) == nil
+	})
+	h.openSettings("")
+	h.until("signature preview reopened on default route", func() bool {
+		body := h.plat.secureBody(sigPreviewKey)
+		return strings.Contains(body, "Alice at work")
+	})
+}
+
 // 隐私与安全 lists the trusted senders; 移除 stops trusting one.
 func TestSettingsTrustedSenders(t *testing.T) {
 	h, _ := withAccount(t)

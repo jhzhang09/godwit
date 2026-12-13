@@ -7,7 +7,6 @@ import (
 	"math"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -133,8 +132,10 @@ func (a *App) setRoute(r Route) {
 	if r.Page != PageSettings || r.Settings != "about" {
 		a.pages[PageSettings].(*settingsPage).closeBird() // its WebGL runs only while About shows
 	}
-	if r.Page != PageSettings || !strings.HasPrefix(r.Settings, "account:") {
-		a.pages[PageSettings].(*settingsPage).closeSigPreview()
+	if sp := a.pages[PageSettings].(*settingsPage); r.Page != PageSettings {
+		sp.closeSigPreview()
+	} else if _, acc := sp.sectionFor(r.Settings); acc == nil {
+		sp.closeSigPreview()
 	}
 	if r.Page != PageSettings {
 		a.pages[PageSettings].(*settingsPage).scroll.Reset() // opened again, it starts at its top

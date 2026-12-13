@@ -266,19 +266,31 @@ func (r *reader) smimeNotice(id int64, b *msgBody) {
 			if result.encrypted {
 				title = i18n.T("smime.decrypted_unverified")
 			}
-			btnLabel := i18n.T("smime.details.show")
-			if b.smimeDetailOpen {
-				btnLabel = i18n.T("smime.details.hide")
+			detailOpen := ui.NewSignal(b.smimeDetailOpen)
+			toggleLabel := func() string {
+				if detailOpen.Get() {
+					return i18n.T("smime.details.hide")
+				}
+				return i18n.T("smime.details.show")
 			}
 			ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(1.5))).Children(func() {
 				kit.Alert(kit.ToneWarning, title, func() {
-					kit.Button(btnLabel, kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: kit.ToneWarning}).Style(style.NoShrink(true)).OnClick(func() {
-						defer live.Bump()
-						b.smimeDetailOpen = !b.smimeDetailOpen
-					})
+					kit.ButtonFrame(kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: kit.ToneWarning}).Style(style.NoShrink(true)).OnClick(func() {
+						next := !detailOpen.Peek()
+						b.smimeDetailOpen = next
+						detailOpen.Set(next)
+					}).Children(func() { ui.Text(toggleLabel) })
 				})
-				if b.smimeDetailOpen {
-					kit.Block(ui.Column(), kit.ToneCard).Style(style.Width(style.Fill), style.Padding(th.Space(2), th.Space(3)), style.Gap(th.Space(1.5))).Children(func() {
+				ui.Show(detailOpen.Get, func() {
+					kit.Block(ui.Column(), kit.ToneCard).Style(
+						style.Width(style.Fill),
+						style.Padding(th.Space(2), th.Space(3)),
+						style.Gap(th.Space(1.5)),
+						style.Overflow(style.Clip),
+						style.Enter(style.Height(0), style.Opacity(0)),
+						style.Exit(style.Height(0), style.Opacity(0)),
+						ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: theme.MotionBase}, Height: true, Opacity: true}),
+					).Children(func() {
 						kit.Text(result.verifyErr, t.Text.Xs).Style(style.FontWeight(500)).Selectable()
 						kit.Text(i18n.T("smime.unverified.hint"), t.Text.Xs).Style(style.TextColor(t.Muted))
 						ui.Row().Style(style.Wrap(true), style.Gap(th.Space(2))).Children(func() {
@@ -301,7 +313,7 @@ func (r *reader) smimeNotice(id int64, b *msgBody) {
 							}
 						})
 					})
-				}
+				})
 			})
 			return
 		}
@@ -341,9 +353,12 @@ func (r *reader) smimeNotice(id int64, b *msgBody) {
 		tone, desc, detail, canRetry, showSettings, recipients := describeSMIMEDecryptErr(b.smimeErr)
 		accID := r.messageAccountID(b.msg.MessageSummary)
 		hasDetails := detail != "" || len(recipients) > 0 || (showSettings && accID != 0)
-		btnLabel := i18n.T("smime.details.show")
-		if b.smimeDetailOpen {
-			btnLabel = i18n.T("smime.details.hide")
+		detailOpen := ui.NewSignal(b.smimeDetailOpen)
+		toggleLabel := func() string {
+			if detailOpen.Get() {
+				return i18n.T("smime.details.hide")
+			}
+			return i18n.T("smime.details.show")
 		}
 		ui.Column().Style(style.Width(style.Fill), style.Gap(th.Space(1.5))).Children(func() {
 			kit.TitledAlert(tone, i18n.T("smime.decrypt.failed_title"), desc, func() {
@@ -352,10 +367,11 @@ func (r *reader) smimeNotice(id int64, b *msgBody) {
 				}
 				ui.Row().Style(style.Gap(th.Space(1.5)), style.NoShrink(true), style.Align(style.Center)).Children(func() {
 					if hasDetails {
-						kit.Button(btnLabel, kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: tone}).Style(style.NoShrink(true)).OnClick(func() {
-							defer live.Bump()
-							b.smimeDetailOpen = !b.smimeDetailOpen
-						})
+						kit.ButtonFrame(kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: tone}).Style(style.NoShrink(true)).OnClick(func() {
+							next := !detailOpen.Peek()
+							b.smimeDetailOpen = next
+							detailOpen.Set(next)
+						}).Children(func() { ui.Text(toggleLabel) })
 					}
 					if canRetry {
 						kit.Button(i18n.T("common.retry"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm, Tone: tone}).Style(style.NoShrink(true)).OnClick(func() {
@@ -365,36 +381,46 @@ func (r *reader) smimeNotice(id int64, b *msgBody) {
 					}
 				})
 			})
-			if b.smimeDetailOpen && hasDetails {
-				kit.Block(ui.Column(), kit.ToneCard).Style(style.Width(style.Fill), style.Padding(th.Space(2), th.Space(3)), style.Gap(th.Space(1.5))).Children(func() {
-					if len(recipients) > 0 {
-						kit.Text(i18n.Tf("smime.decrypt.target_certs", strconv.Itoa(len(recipients))), t.Text.Xs).Style(style.FontWeight(500))
-						for _, rcpt := range recipients {
-							var parts []string
-							if rcpt.Issuer != "" {
-								parts = append(parts, rcpt.Issuer)
-							}
-							if rcpt.SerialNumber != "" {
-								parts = append(parts, "#"+rcpt.SerialNumber)
-							} else if rcpt.SubjectKeyID != "" {
-								parts = append(parts, "SKI "+rcpt.SubjectKeyID)
-							}
-							if len(parts) > 0 {
-								kit.Text(strings.Join(parts, " · "), t.Text.Xs).Style(style.TextColor(t.Muted)).Selectable()
+			if hasDetails {
+				ui.Show(detailOpen.Get, func() {
+					kit.Block(ui.Column(), kit.ToneCard).Style(
+						style.Width(style.Fill),
+						style.Padding(th.Space(2), th.Space(3)),
+						style.Gap(th.Space(1.5)),
+						style.Overflow(style.Clip),
+						style.Enter(style.Height(0), style.Opacity(0)),
+						style.Exit(style.Height(0), style.Opacity(0)),
+						ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: theme.MotionBase}, Height: true, Opacity: true}),
+					).Children(func() {
+						if len(recipients) > 0 {
+							kit.Text(i18n.Tf("smime.decrypt.target_certs", strconv.Itoa(len(recipients))), t.Text.Xs).Style(style.FontWeight(500))
+							for _, rcpt := range recipients {
+								var parts []string
+								if rcpt.Issuer != "" {
+									parts = append(parts, rcpt.Issuer)
+								}
+								if rcpt.SerialNumber != "" {
+									parts = append(parts, "#"+rcpt.SerialNumber)
+								} else if rcpt.SubjectKeyID != "" {
+									parts = append(parts, "SKI "+rcpt.SubjectKeyID)
+								}
+								if len(parts) > 0 {
+									kit.Text(strings.Join(parts, " · "), t.Text.Xs).Style(style.TextColor(t.Muted)).Selectable()
+								}
 							}
 						}
-					}
-					if detail != "" {
-						kit.Text(detail, t.Text.Xs).Style(style.TextColor(t.Muted)).Selectable()
-					}
-					if showSettings && accID != 0 {
-						ui.Row().Style(style.Wrap(true), style.Gap(th.Space(2))).Children(func() {
-							kit.Button(i18n.T("smime.decrypt.open_settings"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).OnClick(func() {
-								defer live.Bump()
-								r.p.a.navigate(Route{Page: PageSettings, Settings: accountRoute(accID)})
+						if detail != "" {
+							kit.Text(detail, t.Text.Xs).Style(style.TextColor(t.Muted)).Selectable()
+						}
+						if showSettings && accID != 0 {
+							ui.Row().Style(style.Wrap(true), style.Gap(th.Space(2))).Children(func() {
+								kit.Button(i18n.T("smime.decrypt.open_settings"), kit.ButtonOpts{Variant: kit.Outline, Size: kit.SizeSm}).OnClick(func() {
+									defer live.Bump()
+									r.p.a.navigate(Route{Page: PageSettings, Settings: accountRoute(accID)})
+								})
 							})
-						})
-					}
+						}
+					})
 				})
 			}
 		})

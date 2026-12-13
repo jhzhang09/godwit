@@ -750,11 +750,12 @@ func (p *contactsPage) loadCerts(ct core.Contact) {
 			return
 		}
 		p.certsLoading = false
+		p.certsOf = target
 		if err != nil {
+			p.certs = nil
 			return
 		}
 		p.certs = list
-		p.certsOf = target
 	})
 }
 
@@ -862,14 +863,14 @@ func (p *contactsPage) smimeCertsSection(ct core.Contact, addrs []core.ContactAd
 				kit.Block(ui.Column(), kit.ToneOutline).Style(style.Width(style.Fill), style.Padding(th.Space(2.5), th.Space(3)), style.Gap(th.Space(1.5))).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(th.Space(1.5)), style.Align(style.Center)).Children(func() {
 						kit.Text(cmp.Or(cert.Subject, addr), t.Text.Sm).Style(style.FontWeight(500))
-						kit.Badge(smimeSourceLabel(cert.Source))
+						kit.BadgeWith(smimeSourceLabel(cert.Source), kit.BadgeOpts{Tone: kit.BadgeOutline, Muted: true})
 						switch {
 						case cert.Selected:
-							kit.Badge(i18n.T("smime.contacts.selected"))
+							kit.BadgeWith(i18n.T("smime.contacts.selected"), kit.BadgeOpts{Tone: kit.BadgeSuccess})
 						case autoActive:
-							kit.Badge(i18n.T("smime.contacts.auto_active"))
+							kit.BadgeWith(i18n.T("smime.contacts.auto_active"), kit.BadgeOpts{Tone: kit.BadgeSuccess})
 						case !cert.Trusted:
-							kit.Badge(i18n.T("smime.contacts.untrusted"))
+							kit.BadgeWith(i18n.T("smime.contacts.untrusted"), kit.BadgeOpts{Tone: kit.BadgeWarning})
 						}
 					})
 					short := cert.SHA256
@@ -885,7 +886,7 @@ func (p *contactsPage) smimeCertsSection(ct core.Contact, addrs []core.ContactAd
 					}
 					kit.Text(strings.Join(meta, " · "), t.Text.Xs).Style(style.TextColor(t.Muted))
 					if !cert.Trusted && cert.TrustErr != "" {
-						kit.Text(cert.TrustErr, t.Text.Xs).Style(style.TextColor(t.Danger))
+						kit.Text(cert.TrustErr, t.Text.Xs).Style(style.TextColor(t.DangerText))
 					}
 					ui.Row().Style(style.Gap(th.Space(2)), style.Padding(th.Space(0.5), 0, 0, 0)).Children(func() {
 						label := i18n.T("smime.contacts.select")

@@ -164,8 +164,11 @@ func newSettingsPage(a *App) *settingsPage {
 // section is the page shown: an unknown or missing account or address book
 // falls back to the first account, then to General.
 func (p *settingsPage) section() (sec string, acc *core.Account) {
+	return p.sectionFor(p.a.route.Settings)
+}
+
+func (p *settingsPage) sectionFor(sec string) (string, *core.Account) {
 	a := p.a
-	sec = a.route.Settings
 	if first, ok := legacySettingsRoutes[sec]; ok {
 		sec = first
 	}

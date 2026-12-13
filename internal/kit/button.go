@@ -108,9 +108,6 @@ func buttonStyle(b ui.Element, o ButtonOpts, square bool, h, padX float32) ui.El
 	// rest is the look at rest, which Disabled keeps over hover and press.
 	var rest, hover, pressed, disabled []s.Attr
 	if bg, border, text, ok := toneColors(t, o.Tone); ok && (o.Variant == Outline || o.Variant == Ghost && o.Tone == ToneDanger) {
-		if o.Tone == ToneDanger && !t.Dark {
-			text = t.Danger
-		}
 		rest = append(rest, s.TextColor(text), s.Background(s.Transparent))
 		if o.Variant == Outline {
 			rest = append(rest, s.Background(t.Background), s.BorderWidth(theme.Stroke), s.BorderColor(border))

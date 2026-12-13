@@ -430,20 +430,19 @@ func (p *settingsPage) accountSignatureView(acc core.Account) {
 		sd, ok := p.signaturePreview(*cur)
 		if ok {
 			p.sigPrev.show(a, sigPreviewKey, sd.safe, func() (string, bool) {
-				if a.route.Page != PageSettings || a.route.Settings != accountRoute(acc.ID) {
+				if a.route.Page != PageSettings {
 					return "", false
 				}
-				for _, ac := range a.accounts {
-					if ac.ID != acc.ID {
-						continue
-					}
-					for _, s := range a.signatures {
-						if s.ID == ac.SignatureID {
-							if d, has := p.sigDocs[s.ID]; has && d.ok && d.html == s.HTML {
-								return d.safe, true
-							}
-							return "", false
+				_, curAcc := p.section()
+				if curAcc == nil || curAcc.ID != acc.ID {
+					return "", false
+				}
+				for _, s := range a.signatures {
+					if s.ID == curAcc.SignatureID {
+						if d, has := p.sigDocs[s.ID]; has && d.ok && d.html == s.HTML {
+							return d.safe, true
 						}
+						return "", false
 					}
 				}
 				return "", false

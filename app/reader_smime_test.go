@@ -904,6 +904,10 @@ func TestReaderSMIMEDecryptFailureCardAndHumanize(t *testing.T) {
 	h.click("显示详细信息")
 	h.see("CN=Corp Test CA · #AA:BB:CC")
 	h.see("检查账户证书设置")
+	h.click("隐藏详细信息")
+	h.until("detail card hidden", func() bool { return !h.tt.HasText("检查账户证书设置") })
+	h.click("显示详细信息")
+	h.see("检查账户证书设置")
 
 	// Retry with auth canceled state
 	mode.Store(1)
@@ -925,5 +929,39 @@ func TestReaderSMIMEDecryptFailureCardAndHumanize(t *testing.T) {
 	h.click("检查账户证书设置")
 	if h.app.route.Page != PageSettings || h.app.route.Settings != accountRoute(accs[0].ID) {
 		t.Fatalf("route = %+v, want settings %q", h.app.route, accountRoute(accs[0].ID))
+	}
+}
+
+type failContactCertsService struct {
+	Service
+	calls *atomic.Int32
+}
+
+func (s failContactCertsService) ListContactCertificates(ctx context.Context, emails []string) ([]core.RecipientSMIMEStatus, error) {
+	s.calls.Add(1)
+	return nil, errors.New("cert store unavailable")
+}
+
+// Failing ListContactCertificates on the contacts page must mark the contact as
+// attempted instead of triggering an infinite loadCerts -> live.Page rebuild loop.
+func TestContactsSMIMECertErrorDoesNotLoop(t *testing.T) {
+	if !smime.Supported() {
+		t.Skip("S/MIME not supported on this platform")
+	}
+	h, accs := mailHarness(t, nil, "alice@example.com")
+	h.deliverOne(accs[0], coretest.Msg("Bob <bob@example.com>", accs[0].Email, "Hello", "Body"))
+	var calls atomic.Int32
+	h.app.svc = failContactCertsService{Service: h.app.svc, calls: &calls}
+
+	h.click("联系人")
+	h.until("bob chosen and certs attempted", func() bool {
+		return h.app.route.Contact == "bob@example.com" && calls.Load() >= 1
+	})
+	for range 10 {
+		h.drain()
+		h.tt.Frame()
+	}
+	if got := calls.Load(); got > 2 {
+		t.Fatalf("ListContactCertificates called %d times on error, expected bounded retries without loop", got)
 	}
 }
