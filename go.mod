@@ -70,6 +70,6 @@ ignore ./web/node_modules
 
 tool github.com/egoist/mygo/cmd/mygo
 
-replace github.com/emersion/go-imap/v2 => github.com/jhzhang09/go-imap/v2 v2.0.0-beta.9.godwit.1
+replace github.com/emersion/go-imap/v2 => github.com/jhzhang09/go-imap/v2 v2.0.0-beta.9.godwit.2
 
 replace git.sr.ht/~rockorager/go-jmap => github.com/godwit-email/go-jmap v0.5.4-godwit.3
