@@ -765,6 +765,27 @@ function Compose({
       setSending(false);
     }
   };
+  /** Takes what a From change (SetFrom, SetAlias) left in the draft: shown, and kept by the next save. */
+  const adoptFrom = (r: {
+    signatureHtml: string;
+    updatedAt: number;
+    replyTo: string;
+    cc?: string[];
+    smime?: ComposeSMIME;
+  }) => {
+    setSignature(sigOf(r));
+    setSavedAt(fmt(new Date(r.updatedAt)));
+    if (r.smime) {
+      ++smimeSeq.current;
+      setSmime(r.smime);
+    }
+    // The identity's Reply-To may have replaced the draft's.
+    if (r.replyTo !== cur.current.replyTo) edit({ replyTo: r.replyTo });
+    // On a reply, an identity shown as a mailbox keeps its group in Cc, and leaving it takes the
+    // group out (ADR 0052); Cc the user added stays, core keeps it.
+    const cc = r.cc ?? [];
+    if (JSON.stringify(cc) !== JSON.stringify(cur.current.cc)) edit({ cc });
+  };
   const onFrom = async (account: number, ident: number) => {
     if (!sv || (account === from && ident === identity && alias === 0 && relay === undefined))
       return;
@@ -782,19 +803,7 @@ function Compose({
     try {
       const r = await sv.run((rev) => api.setFrom(account, ident, rev));
       if (!r || r.conflict) back();
-      else {
-        setSignature(sigOf(r));
-        setSavedAt(fmt(new Date(r.updatedAt)));
-        if (r.smime) {
-          ++smimeSeq.current;
-          setSmime(r.smime);
-        }
-        // The identity's Reply-To may have replaced the draft's: shown, and kept by the next save.
-        if (r.replyTo !== cur.current.replyTo) edit({ replyTo: r.replyTo });
-        // On a reply, an identity shown as a mailbox keeps its group in Cc (ADR 0052).
-        const cc = r.cc ?? [];
-        if (JSON.stringify(cc) !== JSON.stringify(cur.current.cc)) edit({ cc });
-      }
+      else adoptFrom(r);
     } catch (e) {
       back();
       failure(e);
@@ -856,7 +865,8 @@ function Compose({
       setSmimeImporting(false);
     }
   };
-  // A SimpleLogin alias (ADR 0053): the account it goes through first, if another, then the alias.
+  // A SimpleLogin alias (ADR 0053), and the account it goes through if another: one write, so
+  // a failure leaves the draft as it was and the From shown back is the one it sends (#1080).
   const onAlias = async (account: number, al: number) => {
     if (!sv || (account === from && al === alias)) return;
     const prev = { from, identity, alias, relay };
@@ -871,18 +881,10 @@ function Compose({
     setAlias(al);
     setRelay(undefined); // a SimpleLogin alias ends a reply through an Apple relay alias
     try {
-      if (account !== prev.from || prev.identity !== 0) {
-        const r = await sv.run((rev) => api.setFrom(account, 0, rev));
-        if (!r || r.conflict) return back();
-        setSignature(sigOf(r));
-        if (r.smime) {
-          ++smimeSeq.current;
-          setSmime(r.smime);
-        }
-      }
-      const r = await sv.run((rev) => api.setAlias(al, rev));
+      const r = await sv.run((rev) => api.setAlias(account, al, rev));
       if (!r || r.conflict) back();
-      else setSavedAt(fmt(new Date(r.updatedAt)));
+      // Leaving an identity may drop its Reply-To and its group in Cc (#1081).
+      else adoptFrom(r);
     } catch (e) {
       back();
       failure(e);

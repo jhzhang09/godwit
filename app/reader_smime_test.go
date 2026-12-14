@@ -278,7 +278,7 @@ func TestReaderSMIMEDefersAutoAIAndEnablesTranslateAndSummary(t *testing.T) {
 
 	llm.Script(
 		coretest.Turn{Text: []string{"- Secret launch confirmed for Monday."}},
-		coretest.Turn{Text: []string{`{"texts":["秘密发布定于周一。"],"source":"en"}`}},
+		coretest.Turn{Text: []string{`{"texts":["加密计划","秘密发布定于周一。"],"source":"en"}`}},
 		coretest.Turn{Text: []string{"- Plain note summary."}},
 	)
 

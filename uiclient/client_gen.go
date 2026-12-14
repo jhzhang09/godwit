@@ -437,8 +437,8 @@ func (cl *Client) ListConversations(ctx context.Context, kind string) ([]core.Co
 	return call[[]core.Conversation](cl, ctx, "ListConversations", kind)
 }
 
-func (cl *Client) ListDrafts(ctx context.Context, accountID int64) ([]core.Draft, error) {
-	return call[[]core.Draft](cl, ctx, "ListDrafts", accountID)
+func (cl *Client) ListDraftsPage(ctx context.Context, accountID int64, cursor string, limit int) (core.DraftPage, error) {
+	return call[core.DraftPage](cl, ctx, "ListDraftsPage", accountID, cursor, limit)
 }
 
 func (cl *Client) ListFolders(ctx context.Context, accountID int64) ([]core.Folder, error) {
@@ -903,6 +903,10 @@ func (cl *Client) SetDraftAccount(ctx context.Context, id int64, accountID int64
 
 func (cl *Client) SetDraftFrom(ctx context.Context, id int64, accountID int64, identityID int64, revision int64) (core.Draft, error) {
 	return call[core.Draft](cl, ctx, "SetDraftFrom", id, accountID, identityID, revision)
+}
+
+func (cl *Client) SetDraftFromSimpleLoginAlias(ctx context.Context, draftID int64, accountID int64, aliasID int64, revision int64) (core.Draft, error) {
+	return call[core.Draft](cl, ctx, "SetDraftFromSimpleLoginAlias", draftID, accountID, aliasID, revision)
 }
 
 func (cl *Client) SetDraftModel(ctx context.Context, draftID int64, model string) error {

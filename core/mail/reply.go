@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"html"
-	"net/mail"
 	"strings"
 
 	"github.com/godwit-email/godwit/internal/i18n"
@@ -15,7 +14,7 @@ import (
 
 // AddrKey is the lowercased bare address of an address string ("Bob <b@x>" → "b@x").
 func AddrKey(s string) string {
-	if a, err := mail.ParseAddress(s); err == nil {
+	if a, err := ParseAddress(s); err == nil {
 		return strings.ToLower(a.Address)
 	}
 	return strings.ToLower(strings.TrimSpace(s))
@@ -208,12 +207,12 @@ func formatAddressHTML(raw string) string {
 }
 
 func splitDisplayAddress(s string) (name, addr string) {
-	if a, err := mail.ParseAddress(s); err == nil && safeMailtoAddr(a.Address) {
+	if a, err := ParseAddress(s); err == nil && safeMailtoAddr(a.Address) {
 		return strings.TrimSpace(a.Name), strings.TrimSpace(a.Address)
 	}
 	if i := strings.LastIndex(s, "<"); i >= 0 && strings.HasSuffix(s, ">") {
 		inner := strings.TrimSpace(s[i+1 : len(s)-1])
-		if a, err := mail.ParseAddress(inner); err == nil && safeMailtoAddr(a.Address) {
+		if a, err := ParseAddress(inner); err == nil && safeMailtoAddr(a.Address) {
 			n := strings.TrimSpace(s[:i])
 			if len(n) >= 2 && strings.HasPrefix(n, `"`) && strings.HasSuffix(n, `"`) {
 				n = strings.TrimSpace(n[1 : len(n)-1])

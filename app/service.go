@@ -89,7 +89,7 @@ type Service interface {
 	ListContactCertificates(ctx context.Context, addresses []string) ([]core.RecipientSMIMEStatus, error)
 	ListConversations(ctx context.Context, kind string) ([]core.Conversation, error)
 	ListIdentities(ctx context.Context, accountID int64) ([]core.Identity, error)
-	ListDrafts(ctx context.Context, accountID int64) ([]core.Draft, error)
+	ListDraftsPage(ctx context.Context, accountID int64, cursor string, limit int) (core.DraftPage, error)
 	ListFolders(ctx context.Context, accountID int64) ([]core.Folder, error)
 	ListLabels(ctx context.Context) ([]core.Label, error)
 	ListMCPServers(ctx context.Context) ([]core.MCPServer, error)

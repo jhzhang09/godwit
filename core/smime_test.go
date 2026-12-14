@@ -546,7 +546,7 @@ func TestSMIMEDecryptedBodyUIOnlySkillsWitAndCacheBypass(t *testing.T) {
 	// 3. Summarize, whole-body translate, QuickReplies, MessageGist, and Wit AskWith all receive decrypted plaintext.
 	e.srv.Script(
 		testllm.Turn{Text: []string{"Approved Q4 budget is $99M."}},
-		testllm.Turn{Text: []string{`{"texts":["机密第四季度预算已批准，金额为 9900 万美元。"],"source":"en"}`}},
+		testllm.Turn{Text: []string{`{"texts":["机密第四季度","机密第四季度预算已批准，金额为 9900 万美元。"],"source":"en"}`}},
 		testllm.Turn{Text: []string{`{"replies":[{"label":"收到","html":"<p>收到，已确认第四季度预算。</p>"}]}`}},
 		testllm.Turn{Text: []string{"第四季度 9900 万美元预算已批"}},
 		testllm.Turn{Text: []string{"预算为 9900 万美元。"}},
@@ -560,6 +560,7 @@ func TestSMIMEDecryptedBodyUIOnlySkillsWitAndCacheBypass(t *testing.T) {
 	require.NoError(t, err)
 	trEvs := drain(chTr)
 	require.GreaterOrEqual(t, len(trEvs), 2)
+	assert.Equal(t, "机密第四季度", trEvs[1].Subject)
 	assert.Equal(t, "机密第四季度预算已批准，金额为 9900 万美元。", trEvs[1].Translations[secretPlain])
 
 	qrs, err := e.s.QuickReplies(uiCtx, encID)

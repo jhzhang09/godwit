@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/mail"
 	"os"
 	"slices"
 	"strconv"
@@ -109,7 +108,7 @@ const msgCols = `m.id, m.thread_id, ` + shownFolder + `, m.subject, m.from_addr,
 var msgColCount = strings.Count(msgCols, ",") + 1
 
 func explicitHeaderName(from string) string {
-	a, err := mail.ParseAddress(from)
+	a, err := gomail.ParseAddress(from)
 	if err != nil {
 		return ""
 	}
@@ -709,7 +708,7 @@ func (s *Service) InlineImages(ctx context.Context, id int64, each func(cid stri
 		if it.Err != nil {
 			return it.Err
 		}
-		if data, err := readFile(it.Path); err == nil {
+		if data, err := os.ReadFile(it.Path); err == nil {
 			each(it.CID, gomail.Attachment{Data: data, ContentType: it.ContentType})
 		}
 	}
@@ -805,7 +804,7 @@ func (s *Service) inlineImagesLocked(ctx context.Context, id int64, each func(ci
 			}
 			continue
 		}
-		if data, err := readFile(path); err == nil {
+		if data, err := os.ReadFile(path); err == nil {
 			each(it.cid, gomail.Attachment{Data: data, ContentType: it.contentType})
 		}
 	}
@@ -888,7 +887,7 @@ func (s *Service) readMessage(ctx context.Context, id int64, loadRemoteImages, l
 
 // displayName is the From's name, or its address when it has none.
 func displayName(from string) string {
-	a, err := mail.ParseAddress(from)
+	a, err := gomail.ParseAddress(from)
 	switch {
 	case err != nil:
 		return from

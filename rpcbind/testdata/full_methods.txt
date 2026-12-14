@@ -108,6 +108,7 @@ ListAddressBooks
 ListApprovals
 ListConversations
 ListDrafts
+ListDraftsPage
 ListFolders
 ListIdentities
 ListLabels
@@ -224,6 +225,7 @@ SetAppleRelayMailbox
 SetConversationModel
 SetDraftAccount
 SetDraftFrom
+SetDraftFromSimpleLoginAlias
 SetDraftModel
 SetDraftSignature
 SetDraftSimpleLoginAlias

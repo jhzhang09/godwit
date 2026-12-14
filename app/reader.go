@@ -1068,7 +1068,7 @@ func (a *App) saveAttachment(att core.AttachmentInfo) {
 			return
 		}
 		a.download(downloadSave, dst, []core.AttachmentInfo{att}, func(ctx context.Context) error {
-			return a.svc.FetchAttachments(ctx, []int64{att.ID}, func(src string, _ core.AttachmentInfo) error { return copyFile(src, dst) })
+			return a.svc.FetchAttachments(ctx, []int64{att.ID}, func(src string, _ core.AttachmentInfo) error { return saveFile(src, dst) })
 		}, a.toastErr)
 	})
 }
@@ -1092,6 +1092,34 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	_ = markFromInternet(dst) // best effort, as browsers do: a volume without the mark (FAT) still gets the file
+	return nil
+}
+
+// saveFile copies an attachment to the path the user chose. A new file is
+// created exclusively and removed if the copy fails; an existing one goes
+// through replaceFile, so a failed copy leaves it as it was.
+func saveFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+	if errors.Is(err, fs.ErrExist) {
+		return replaceFile(src, dst)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(dst)
+		return err
+	}
+	_ = markFromInternet(dst)
 	return nil
 }
 
@@ -1352,17 +1380,12 @@ func (r *reader) saveMail() {
 		if err != nil || dst == "" {
 			return err
 		}
+		// Only the original is a faithful copy. A rebuild from what is stored
+		// would lose a plain-text body and every attachment (#1085), so a
+		// failed read saves nothing and leaves dst as it was.
 		raw, err := rawMessage(ctx, a.svc, m.ID)
 		if err != nil {
-			// Offline: a simplified copy built from what is stored, its HTML
-			// body only (attachments are dropped). Build encodes the headers.
-			html, herr := a.svc.StoredHTML(ctx, m.ID)
-			if herr != nil {
-				return err
-			}
-			if raw, _, err = gomail.Build(gomail.Outgoing{From: m.From, To: m.To, Cc: m.Cc, Subject: m.Subject, HTML: html}, m.Date); err != nil {
-				return err
-			}
+			return &saveMailError{err}
 		}
 		if err := os.WriteFile(dst, raw, 0o644); err != nil {
 			return err
@@ -1370,12 +1393,35 @@ func (r *reader) saveMail() {
 		saved = true
 		return nil
 	}, func(err error) {
-		if err != nil {
+		var se *saveMailError
+		switch {
+		case errors.As(err, &se):
+			a.toastAs(kit.ToastError, se.message())
+		case err != nil:
 			a.toastErr(err)
-		} else if saved {
+		case saved:
 			a.toast(i18n.T("reader.saved"))
 		}
 	})
+}
+
+// saveMailError is saveMail failing to read the message's original, so it
+// saved nothing.
+type saveMailError struct{ err error }
+
+func (e *saveMailError) Error() string { return "read original message: " + e.err.Error() }
+func (e *saveMailError) Unwrap() error { return e.err }
+
+// message says that nothing was saved, and why.
+func (e *saveMailError) message() string {
+	if errors.Is(e.err, core.ErrTooLarge) {
+		return i18n.T("reader.save_too_large")
+	}
+	why := e.err.Error()
+	if !reportable(e.err) {
+		why = humanize(e.err)
+	}
+	return i18n.Tf("reader.save_unavailable", why)
 }
 
 // printMail prints the target message's body page.
@@ -1644,7 +1690,13 @@ func (r *reader) readerHeader(p, curH func() float32) ui.Element {
 	}
 	width := bar.Size()
 	shaped := ui.NewMemo(func() title {
-		subject := live.F(func() string { return cmp.Or(r.subject, i18n.T("mail.no_subject")) })()
+		// The subject is plain reader state. Keep the cached shaping result in
+		// sync with streamed translation updates, including Typed revisions that
+		// intentionally preserve the surrounding page.
+		live.Rev()
+		subject := live.F(func() string {
+			return cmp.Or(r.translatedSubject(), r.subject, i18n.T("mail.no_subject"))
+		})()
 		barW := width.Get().Width
 		if barW <= 0 {
 			barW = r.pane.W
@@ -1702,13 +1754,14 @@ func (r *reader) readerHeader(p, curH func() float32) ui.Element {
 	}
 	type shape struct {
 		multi, moving, tags, thread bool
-		line1                       string // the collapsed split, which the pane's width moves
+		subject, line1              string
+		// line1 is the collapsed split, which the pane's width moves.
 	}
 	return bar.Children(func() {
 		r.column().Style(style.Padding(0, th.Space(3)), style.Gap(th.Space(2))).Children(func() {
 			live.On(func() shape {
 				tt := shaped.Get()
-				k := shape{multi: tt.line1 != "" && tt.rest != "", moving: p() > 0, tags: r.hasTags(), thread: len(r.msgs) > 1}
+				k := shape{multi: tt.line1 != "" && tt.rest != "", moving: p() > 0, tags: r.hasTags(), thread: len(r.msgs) > 1, subject: tt.subject}
 				if k.multi && k.moving { // expanded, the title wraps by itself: keep it, and its selection, across resizes
 					k.line1 = tt.line1
 				}
