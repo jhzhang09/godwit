@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"html"
 	"io"
 	"log"
 	"net/http"
@@ -103,8 +105,9 @@ func (c *Compose) Detach(winID int) {
 
 // Release lets go of closed window winID: new calls from it get ErrNoDraft,
 // the call in progress finishes first, then its draft is deleted if it is
-// empty (core DeleteDraftIfEmpty, on the revision checked). Its Wit events
-// stop; a run goes on.
+// empty (core DeleteDraftIfEmpty, on the revision checked), else stored on
+// the server at once where the account keeps drafts there (core
+// FlushServerDraft). Its Wit events stop; a run goes on.
 func (c *Compose) Release(winID int) {
 	c.mu.Lock()
 	s := c.sessions[winID]
@@ -123,8 +126,12 @@ func (c *Compose) Release(winID int) {
 	}
 	ctx := context.Background()
 	d, err := svc.GetDraft(ctx, s.draftID)
+	deleted := false
 	if err == nil {
-		_, err = svc.DeleteDraftIfEmpty(ctx, d.ID, d.Revision)
+		deleted, err = svc.DeleteDraftIfEmpty(ctx, d.ID, d.Revision)
+	}
+	if err == nil && !deleted {
+		err = svc.FlushServerDraft(ctx, d.ID)
 	}
 	if err != nil {
 		log.Printf("releasing compose window %d: %v", winID, err)
@@ -299,11 +306,14 @@ func (p *ComposePage) Load(ctx context.Context) (ComposeState, error) {
 		return ComposeState{}, err
 	}
 	editable := s.adopt(d)
-	bodyHTML, err := svc.InlineDraftImages(ctx, d.ID, editable)
-	if err != nil {
-		return ComposeState{}, err
+	body := pageBody(d, editable)
+	if d.Format != core.FormatPlain {
+		body, err = svc.InlineDraftImages(ctx, d.ID, body)
+		if err != nil {
+			return ComposeState{}, err
+		}
 	}
-	sig, err := svc.SignatureShown(ctx, s.signature)
+	sig, err := signatureOf(ctx, svc, d, s.signature)
 	if err != nil {
 		return ComposeState{}, err
 	}
@@ -311,10 +321,14 @@ func (p *ComposePage) Load(ctx context.Context) (ComposeState, error) {
 	if err != nil {
 		return ComposeState{}, err
 	}
+	pgp, err := openpgpOf(ctx, svc, d)
+	if err != nil {
+		return ComposeState{}, err
+	}
 	out := ComposeState{SignatureHTML: sig, Signatures: sigs, Wit: wit, DraftID: d.ID, Accounts: accs, From: d.AccountID, Identity: d.IdentityID, Alias: aliasOf(accs, d), AppleRelay: d.AppleRelay, AppleRelayAlias: d.AppleRelayAlias, To: nz(d.To), Cc: nz(d.Cc), Bcc: nz(d.Bcc),
-		FromAddress: s.fromAddress, FromError: s.fromError, ReplyTo: d.ReplyTo, Subject: d.Subject, Body: bodyHTML, Quote: mail.HTMLToText(s.quote),
-		Attachments: attachments(d), Revision: d.Revision,
-		UpdatedAt: d.UpdatedAt.UnixMilli(), Theme: ThemeOf(st), Locale: i18n.Language(), FromProgram: d.FromProgram,
+		FromAddress: s.fromAddress, FromError: s.fromError, ReplyTo: d.ReplyTo, Subject: d.Subject, Body: body, Quote: quoteOf(d, s.quote),
+		Attachments: attachments(d), Revision: d.Revision, Format: d.Format,
+		UpdatedAt: d.UpdatedAt.UnixMilli(), Theme: ThemeOf(st), Locale: i18n.Language(), FromProgram: d.FromProgram, OpenPGP: pgp,
 		SMIME: smimeOf(ctx, svc, d.ID)}
 	if !d.ScheduledFor.IsZero() {
 		out.ScheduledFor = d.ScheduledFor.UnixMilli()
@@ -325,7 +339,7 @@ func (p *ComposePage) Load(ctx context.Context) (ComposeState, error) {
 	// Render the quote with draft-scoped local images only. The reader
 	// sanitizer makes links inert and validates raster data URLs; it never
 	// loads remote resources. The stored quote remains CID-based.
-	out.QuoteHTML = quoteShown(s.quote, out.Images)
+	out.QuoteHTML = quoteHTMLOf(d, s.quote, out.Images)
 	return out, nil
 }
 
@@ -360,6 +374,42 @@ func draftImageURLs(ctx context.Context, svc Service, draftID int64, cids []stri
 		urls[img.CID] = "data:" + img.ContentType + ";base64," + base64.StdEncoding.EncodeToString(data)
 	}
 	return urls, nil
+}
+
+// pageBody is d's editable part as the page edits it: a plain draft's as its
+// text's paragraphs, even if a program wrote other HTML into it.
+func pageBody(d core.Draft, editable string) string {
+	if d.Format == core.FormatPlain {
+		return mail.PlainHTML(mail.PlainText(editable))
+	}
+	return editable
+}
+
+// quoteOf is d's quote block as the page shows it, read-only text: a plain
+// draft's as it is sent, quoted with ">".
+func quoteOf(d core.Draft, quote string) string {
+	if d.Format == core.FormatPlain {
+		return mail.PlainText(quote)
+	}
+	return mail.HTMLToText(quote)
+}
+
+// quoteHTMLOf is d's quote block as the page renders it (quoteShown); none
+// for a plain draft, whose quote is the text it is sent as (quoteOf).
+func quoteHTMLOf(d core.Draft, quote string, images map[string]string) string {
+	if d.Format == core.FormatPlain {
+		return ""
+	}
+	return quoteShown(quote, images)
+}
+
+// signatureOf is d's signature block as the page shows it: a plain draft's
+// as the text it is sent as, escaped (images have no place in it).
+func signatureOf(ctx context.Context, svc Service, d core.Draft, block string) (string, error) {
+	if d.Format == core.FormatPlain {
+		return html.EscapeString(mail.PlainText(block)), nil
+	}
+	return svc.SignatureShown(ctx, block)
 }
 
 // senders are the accounts a draft can be sent from, each with its
@@ -591,6 +641,86 @@ func (p *ComposePage) SetSignature(ctx context.Context, id, revision int64) (Cha
 	}
 	s.adopt(d)
 	return changeOf(ctx, svc, d)
+}
+
+// SetFormat saves the calling window's draft in format, core.FormatHTML or
+// core.FormatPlain, its body turned into it (core.Draft.Format), if the
+// draft is at revision (else Conflict): the draft as stored after.
+func (p *ComposePage) SetFormat(ctx context.Context, format string, revision int64) (BodyChange, error) {
+	_, svc, s, err := p.open(ctx)
+	if err != nil {
+		return BodyChange{}, err
+	}
+	defer s.mu.Unlock()
+	if format != core.FormatHTML && format != core.FormatPlain {
+		return BodyChange{}, fmt.Errorf("unknown draft format %q", format)
+	}
+	d, err := svc.GetDraft(ctx, s.draftID)
+	if err != nil {
+		return BodyChange{}, err
+	}
+	if d.Revision != revision {
+		return BodyChange{Change: conflict}, nil
+	}
+	d.Format = format
+	_, err = svc.SaveDraft(ctx, d)
+	return bodyChange(ctx, svc, s, err)
+}
+
+// SetOpenPGP sets whether the calling window's draft is signed and how it
+// is encrypted (core.OpenPGPEncryptOff, Auto or On); revision must be the
+// stored one, else Conflict.
+func (p *ComposePage) SetOpenPGP(ctx context.Context, sign bool, encrypt string, revision int64) (Change, error) {
+	_, svc, s, err := p.open(ctx)
+	if err != nil {
+		return Change{}, err
+	}
+	defer s.mu.Unlock()
+	d, err := svc.SetDraftOpenPGP(ctx, s.draftID, revision, core.DraftOpenPGP{Sign: sign, Encrypt: encrypt})
+	if errors.Is(err, core.ErrStaleDraft) {
+		return conflict, nil
+	}
+	if err != nil {
+		return Change{}, err
+	}
+	return changeOf(ctx, svc, d)
+}
+
+// OpenPGPMissing lists the addresses among addrs with no valid OpenPGP key
+// in the user's keyring, which a message cannot be encrypted to. It reads
+// the local keyring only; an address that does not parse yet is skipped.
+func (p *ComposePage) OpenPGPMissing(ctx context.Context, addrs []string) ([]string, error) {
+	_, svc, s, err := p.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Unlock() // gpg may take a moment: saves need not wait for it
+	var valid []string
+	for _, a := range addrs {
+		if _, err := netmail.ParseAddress(a); err == nil {
+			valid = append(valid, a)
+		}
+	}
+	keys, err := svc.OpenPGPRecipientKeys(ctx, valid)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, k := range keys {
+		if k.Key == "" {
+			out = append(out, k.Address)
+		}
+	}
+	return out, nil
+}
+
+// openpgpOf is d's OpenPGP choices for the page.
+func openpgpOf(ctx context.Context, svc Service, d core.Draft) (OpenPGP, error) {
+	a, err := svc.AccountOpenPGP(ctx, d.AccountID)
+	if err != nil {
+		return OpenPGP{}, err
+	}
+	return OpenPGP{Available: a.Key != "", Sign: d.OpenPGP.Sign, Encrypt: d.OpenPGP.Encrypt}, nil
 }
 
 // SetFrom sends the calling window's draft from account as its identity
@@ -1056,9 +1186,13 @@ var conflict = Change{Conflict: true, Attachments: []Attachment{}}
 // changeOf is d's state after a change.
 func changeOf(ctx context.Context, svc Service, d core.Draft) (Change, error) {
 	_, _, sig := mail.SplitDraft(d.HTML)
-	shown, err := svc.SignatureShown(ctx, sig)
+	shown, err := signatureOf(ctx, svc, d, sig)
+	if err != nil {
+		return Change{}, err
+	}
+	pgp, err := openpgpOf(ctx, svc, d)
 	return Change{Revision: d.Revision, Attachments: attachments(d), SignatureHTML: shown,
-		UpdatedAt: d.UpdatedAt.UnixMilli(), SMIME: smimeOf(ctx, svc, d.ID)}, err
+		UpdatedAt: d.UpdatedAt.UnixMilli(), OpenPGP: pgp, SMIME: smimeOf(ctx, svc, d.ID)}, err
 }
 
 func smimeOf(ctx context.Context, svc Service, draftID int64) *ComposeSMIME {

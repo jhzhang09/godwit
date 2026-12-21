@@ -18,6 +18,7 @@ DraftImageFiles
 DraftSMIMEStatus
 ExportAccountsFile
 FetchAttachmentsStream
+FlushServerDraft
 ForgetImageFailure
 GetMessageLazyImages
 ImportAccountsFile
@@ -29,6 +30,9 @@ ListContactCertificates
 ListOwnSMIMECertificates
 MCPHTTPToken
 ModelServiceAvatar
+NewProgramDraft
+NewProgramMailtoDraft
+OpenPGPMessage
 OpenThread
 PluginReadme
 PrepareModelStream
@@ -46,6 +50,7 @@ SenderAvatar
 SetComposeOpen
 SetDecryptedBody
 SetDraftSMIME
+SetGPGPath
 SetInboxOnly
 SetTimeZone
 SetUIForeground

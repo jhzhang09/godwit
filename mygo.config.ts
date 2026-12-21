@@ -12,12 +12,13 @@ export default {
   name: "Godwit",
   identifier: "email.godwit.app",
   // 本地功能预览版使用独立版本号，避免界面连接到已安装版本的旧后端。
-  version: env.GODWIT_BUILD_VERSION || "1.47.0", // x-release-please-version
+  version: env.GODWIT_BUILD_VERSION || "1.48.0", // x-release-please-version
   copyright: "© 2026 The Godwit Authors",
   icon: "assets/icon.png",
   // Godwit as the mail app: macOS's Info.plist and Linux's desktop entry offer it
-  // for mailto (the MSIX declares it in msix.yml); links reach OnOpenURL (cmd/godwit/gui.go).
-  urlSchemes: ["mailto"],
+  // for mailto (the MSIX declares it in msix.yml); godwit: links are Godwit's own
+  // (ADR 0070). Both reach OnOpenURL (cmd/godwit/gui.go).
+  urlSchemes: ["mailto", "godwit"],
   main: "./cmd/godwit",
   devUrl: "http://localhost:5173",
   devCommand: "cd web && bun run dev",

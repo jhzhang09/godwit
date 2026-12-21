@@ -118,6 +118,7 @@ type config struct {
 	model            mask.Recognizer
 	recognitionModel []string
 	imap             []testmail.Option
+	showUI           func(what string) error
 }
 
 // WithRecognitionModelSources has the Service download 识别模型's files from urls
@@ -142,6 +143,11 @@ func WithConfirmWindow() Option { return func(c *config) { c.confirm = true } }
 // WithMCPSendNotify is the backend's Service: with no ui client connected, a
 // 每次确认 request posts a notification (core.Options.NotifyMCPSend) and waits.
 func WithMCPSendNotify() Option { return func(c *config) { c.notifyMCP = true } }
+
+// WithShowUI is a backend that can show Godwit's window: OpenDraft and
+// OpenMessage hand what to open to show (core.Options.ShowUI). Without it
+// they fail with core.ErrNoWindow, as a backend with no desktop session.
+func WithShowUI(show func(what string) error) Option { return func(c *config) { c.showUI = show } }
 
 // WithUnsubscribeClient sends one-click unsubscribes with c, as one reaching an httptest server.
 func WithUnsubscribeClient(c *http.Client) Option { return func(cfg *config) { cfg.unsub = c } }
@@ -203,7 +209,7 @@ func New(t testing.TB, opts ...Option) *Env {
 	if cfg.notifyMCP {
 		notifyMCP = func(int64) bool { return true }
 	}
-	svc, err := core.New(context.Background(), core.Options{NotifyMCPSend: notifyMCP, EWSNet: ewsNet, DataDir: dir, AutoSync: cfg.autoSync, SystemLanguage: "zh-CN", ImageClient: imageClient,
+	svc, err := core.New(context.Background(), core.Options{NotifyMCPSend: notifyMCP, ShowUI: cfg.showUI, EWSNet: ewsNet, DataDir: dir, AutoSync: cfg.autoSync, SystemLanguage: "zh-CN", ImageClient: imageClient,
 		Registry: cfg.registry, AppVersion: "1.2.0", SystemTranslator: cfg.sys, UnsubscribeClient: cfg.unsub, Recognizer: cfg.model,
 		RecognitionModelSources: cfg.recognitionModel, RecognitionModelClient: &http.Client{Transport: imageClient.Transport}})
 	if err != nil {
@@ -583,6 +589,7 @@ func (e *Env) Sent(accountID int64) [][]byte {
 }
 
 type msgConfig struct {
+	received                   time.Time // zero: date
 	inReplyTo, messageID, html string
 	date                       time.Time
 	atts                       []attachment
@@ -598,6 +605,10 @@ type MsgOption func(*msgConfig)
 
 func InReplyTo(id string) MsgOption { return func(c *msgConfig) { c.inReplyTo = id } }
 func MessageID(id string) MsgOption { return func(c *msgConfig) { c.messageID = id } }
+
+// Received sets when the receiving server took the message, its topmost
+// Received header: mail delayed on the way. Without it, that is its Date.
+func Received(t time.Time) MsgOption { return func(c *msgConfig) { c.received = t } }
 
 // HTML adds an HTML alternative to the text body.
 func HTML(html string) MsgOption { return func(c *msgConfig) { c.html = html } }
@@ -636,7 +647,11 @@ func Msg(from, to, subject, body string, opts ...MsgOption) []byte {
 	for _, o := range opts {
 		o(&c)
 	}
+	if c.received.IsZero() {
+		c.received = c.date
+	}
 	var b strings.Builder
+	fmt.Fprintf(&b, "Received: from mail.example.com by mx.example.com with ESMTPS id coretest; %s\r\n", c.received.Format(time.RFC1123Z))
 	fmt.Fprintf(&b, "Message-ID: <%s>\r\nFrom: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\n",
 		c.messageID, from, to, mime.QEncoding.Encode("utf-8", subject), c.date.Format(time.RFC1123Z))
 	if c.inReplyTo != "" {

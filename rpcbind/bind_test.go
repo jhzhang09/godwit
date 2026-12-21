@@ -301,10 +301,10 @@ func TestWireCodesPinned(t *testing.T) {
 		"redirect_port_busy": auth.ErrRedirectPortBusy,
 		"use_assist":         core.ErrUseAssist, "stale_approval": core.ErrStaleApproval, "too_large": core.ErrTooLarge, "link_ref": core.ErrLinkRef, "placeholder": core.ErrPlaceholder,
 		"mask_kind": core.ErrMaskKind, "mask_reserved_kind": core.ErrMaskReservedKind, "mask_empty_match": core.ErrMaskEmptyMatch, "mask_too_many_rules": core.ErrMaskTooManyRules, "mask_too_many_allow": core.ErrMaskTooManyAllow,
-		"not_on_server_yet": core.ErrNotOnServerYet, "stale_draft": core.ErrStaleDraft, "not_program_draft": core.ErrNotProgramDraft, "run_active": core.ErrRunActive, "security_scan_busy": core.ErrSecurityScanBusy, "security_scan_disabled": core.ErrSecurityScanDisabled, "not_synced": core.ErrNotSynced,
+		"not_on_server_yet": core.ErrNotOnServerYet, "stale_draft": core.ErrStaleDraft, "not_program_draft": core.ErrNotProgramDraft, "not_server_draft": core.ErrNotServerDraft, "run_active": core.ErrRunActive, "security_scan_busy": core.ErrSecurityScanBusy, "security_scan_disabled": core.ErrSecurityScanDisabled, "not_synced": core.ErrNotSynced,
 		"compacting": core.ErrCompacting, "nothing_to_compact": core.ErrNothingToCompact, "draft_gone": core.ErrDraftGone,
 		"keychain_unavailable": core.ErrKeychainUnavailable, "wrong_account": core.ErrWrongAccount, "graph_consent": core.ErrGraphConsent,
-		"account_not_found": core.ErrAccountNotFound, "account_exists": core.ErrAccountExists, "bad_account_export": core.ErrBadAccountExport, "unsupported_export_version": core.ErrUnsupportedExportVersion, "address_book_not_found": core.ErrAddressBookNotFound, "no_address_books": core.ErrNoAddressBooks, "local_archive": core.ErrLocalArchive, "not_local_archive": core.ErrNotLocalArchive, "receive_only": core.ErrReceiveOnly, "jmap_off": core.ErrJMAPOff, "ews_off": core.ErrEWSOff, "role_folder": core.ErrRoleFolder, "folder_not_empty": core.ErrFolderNotEmpty,
+		"account_not_found": core.ErrAccountNotFound, "account_exists": core.ErrAccountExists, "account_parent": core.ErrAccountParent, "bad_account_export": core.ErrBadAccountExport, "unsupported_export_version": core.ErrUnsupportedExportVersion, "address_book_not_found": core.ErrAddressBookNotFound, "no_address_books": core.ErrNoAddressBooks, "local_archive": core.ErrLocalArchive, "not_local_archive": core.ErrNotLocalArchive, "receive_only": core.ErrReceiveOnly, "jmap_off": core.ErrJMAPOff, "ews_off": core.ErrEWSOff, "role_folder": core.ErrRoleFolder, "folder_not_empty": core.ErrFolderNotEmpty,
 		"folder_name_empty": core.ErrFolderNameEmpty, "folder_exists": core.ErrFolderExists,
 		"provider_mismatch": core.ErrProviderMismatch, "needs_grant": core.ErrNeedsGrant,
 		"plugin_not_found": core.ErrPluginNotFound, "mcp_not_found": core.ErrMCPNotFound,
@@ -338,7 +338,7 @@ func TestWireCodesPinned(t *testing.T) {
 		"not_grantable":         core.ErrNotGrantable,
 		"needs_answer":          core.ErrNeedsAnswer,
 		"canceled":              context.Canceled, "deadline": context.DeadlineExceeded,
-		"mcp_send_off": core.ErrMCPSendOff, "mcp_send_no_ui": core.ErrMCPSendNoUI, "mcp_send_composing": core.ErrMCPSendComposing, "mcp_send_busy": core.ErrMCPSendBusy, "no_ui": core.ErrNoUI,
+		"mcp_send_off": core.ErrMCPSendOff, "mcp_send_no_ui": core.ErrMCPSendNoUI, "mcp_send_composing": core.ErrMCPSendComposing, "mcp_send_busy": core.ErrMCPSendBusy, "no_ui": core.ErrNoUI, "no_window": core.ErrNoWindow,
 		"message_too_large": rpc.ErrTooLarge,
 		"no_outbox_draft":   core.ErrNoOutboxDraft,
 		"no_unsubscribe":    core.ErrNoUnsubscribe, "unsubscribe_web": core.ErrUnsubscribeWeb, "unsubscribing": core.ErrUnsubscribing, "purge_too_late": core.ErrPurgeTooLate,
@@ -346,6 +346,7 @@ func TestWireCodesPinned(t *testing.T) {
 		"smime_invalid_address": core.ErrSMIMEInvalidAddress, "smime_cert_file_required": core.ErrSMIMECertFileRequired,
 		"smime_cert_file_too_large": core.ErrSMIMECertFileTooLarge, "smime_cert_invalid": core.ErrSMIMECertInvalid,
 		"smime_cert_address_mismatch": core.ErrSMIMECertAddressMismatch, "smime_cert_no_email": core.ErrSMIMECertNoEmail,
+		"gpg_not_found": core.ErrGPGNotFound, "openpgp_no_key": core.ErrOpenPGPNoKey, "openpgp_downgrade": core.ErrOpenPGPDowngrade,
 		"auth_failed": backend.ErrAuthFailed, "oauth_not_configured": auth.ErrOAuthNotConfigured,
 		"flow_expired": auth.ErrFlowExpired, "invalid_grant": auth.ErrInvalidGrant, "access_denied": auth.ErrAccessDenied,
 		"scope_missing":            auth.ErrScopeMissing,
@@ -357,9 +358,11 @@ func TestWireCodesPinned(t *testing.T) {
 		"no_role_folder":           &core.ErrNoRoleFolder{Role: "junk"},
 		"model_error":              &core.ModelError{Code: "model_not_ready"},
 		"smime_weak_key_size":      &smime.WeakKeySizeError{Subject: "alice", KeyAlgo: "RSA", KeyBits: 1024, MinBits: 2048},
+		"openpgp_failed":           &core.OpenPGPError{Op: "signing", Message: "Operation cancelled"},
+		"openpgp_keys_missing":     &core.OpenPGPKeysMissingError{Addresses: []string{"carol@example.com"}},
 		"simplelogin_error":        &core.SimpleLoginError{Status: 403, Message: "Please upgrade to create a reverse-alias"},
 	}
-	assert.Len(t, pinned, len(sentinels())+9, "every registration is pinned")
+	assert.Len(t, pinned, len(sentinels())+11, "every registration is pinned")
 	for code, err := range pinned {
 		we := c.Encode(err, nil)
 		assert.Equal(t, rpc.CodeApp, we.Code, code)
@@ -371,7 +374,7 @@ func TestWireCodesPinned(t *testing.T) {
 // or partial business error.
 func TestBadErrorData(t *testing.T) {
 	c := rpcbind.NewCodec()
-	for _, code := range []string{"check_failed", "send_warnings", "send_blocked", "egress_approval_required", "ai_error", "no_role_folder", "model_error", "smime_weak_key_size", "simplelogin_error"} {
+	for _, code := range []string{"check_failed", "send_warnings", "send_blocked", "egress_approval_required", "ai_error", "no_role_folder", "model_error", "smime_weak_key_size", "openpgp_failed", "openpgp_keys_missing", "simplelogin_error"} {
 		for name, detail := range map[string]string{"missing": ``, "wrong type": `{"Plugin":1,"Steps":1,"Code":1}`, "partial": `{}`} {
 			got := c.Decode(&rpc.WireError{Code: rpc.CodeApp, Message: "m", Data: &rpc.WireErrorData{Code: code, Detail: json.RawMessage(detail)}})
 			assert.ErrorIs(t, got, rpc.ErrBadErrorData, "%s %s", code, name)

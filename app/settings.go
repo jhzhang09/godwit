@@ -64,15 +64,15 @@ type settingsPage struct {
 	secret        string             // the password dialog's field
 	client        clientForm         // the client dialog's OAuth client
 	showSecret    bool
-	iconSelected  string                                                                         // the icon dialog's chosen icon: '' or label:<name>
-	iconUpload    []byte                                                                         // the icon dialog's uploaded image, over iconSelected
-	iconPreview   ui.ImageSource                                                                 // iconUpload decoded
-	servers       serverForm                                                                     // the servers dialog's fields
-	identity      identityForm                                                                   // the identity dialogs' fields (ADR 0045)
-	reauth        map[int64]bool                                                                 // a browser sign-in runs for the account
-	rechecking    map[int64]bool                                                                 // a receive-only account's sending check runs
-	toGraph       map[int64]bool                                                                 // a switch to Microsoft Graph runs, or waits for the sign-in it asked for
-	smimeCerts    map[int64][]core.SMIMEIdentity                                                 // cached personal S/MIME identities per account
+	iconSelected  string                         // the icon dialog's chosen icon: '' or label:<name>
+	iconUpload    []byte                         // the icon dialog's uploaded image, over iconSelected
+	iconPreview   ui.ImageSource                 // iconUpload decoded
+	servers       serverForm                     // the servers dialog's fields
+	identity      identityForm                   // the identity dialogs' fields (ADR 0045)
+	reauth        map[int64]bool                 // a browser sign-in runs for the account
+	rechecking    map[int64]bool                 // a receive-only account's sending check runs
+	toGraph       map[int64]bool                 // a switch to Microsoft Graph runs, or waits for the sign-in it asked for
+	smimeCerts    map[int64][]core.SMIMEIdentity // cached personal S/MIME identities per account
 	smimeLoaded   map[int64]bool
 	smimeLoading  map[int64]bool
 	exporting     bool                                                                           // ExportAccounts runs
@@ -84,6 +84,8 @@ type settingsPage struct {
 	importPreview core.AccountImportPreview                                                      // the preview shown in the dialog
 	importErr     error                                                                          // ImportAccounts's failure
 	update        func(ctx context.Context, id int64, p core.AccountPatch) (core.Account, error) // tests swap it
+
+	openpgp openpgpView // the account pages' OpenPGP section
 
 	clients   map[string]mcpclients.State // 接入 AI 应用: how each AI app stands, as last read
 	logFilter maskLogFilter               // what 脱敏记录 lists
@@ -247,7 +249,10 @@ func (p *settingsPage) refresh(hints []events.Event) {
 		}
 		if hints == nil { // opened: the directory may have changed since
 			p.ext.onDirectory = false // 插件 is its way back
-			p.ext.refreshRegistry()
+			// off in 网络隐私, only the directory's 立即更新 fetches it
+			if a.settings.PluginRegistry {
+				p.ext.refreshRegistry()
+			}
 		}
 	case sec == "about" && hints == nil:
 		a.readLatest()
@@ -320,7 +325,19 @@ func (p *settingsPage) Content() {
 	c := ui.Current()
 	th := ui.Untrack(c.Theme)
 	kit.Panel(panelRadius()).Style(style.Grow(1)).Children(func() {
-		live.Page(func() { p.content(th) })
+		// Most sections still need a rebuild on every page change. Labels
+		// follows only its own controls; a mail refresh must not replace a
+		// button between pointer down and up.
+		type key struct {
+			revision uint64
+			labels   labelPageKey
+		}
+		live.PageOn(func() key {
+			if sec, _ := p.section(); sec == "labels" {
+				return key{labels: p.labels.pageKey(p, c.Theme())}
+			}
+			return key{revision: ui.Untrack(live.Rev)}
+		}, func(key) { p.content(th) })
 	})
 	p.dialogView()
 	live.Show(func() bool { sec, _ := p.section(); return sec == "models" }, p.models.dialog)
@@ -576,7 +593,9 @@ func reorderList[T any, K comparable](items func() []T, key func(T) K, label fun
 	// NoShrink: as high as its rows, the page scrolling rather than the list.
 	return kit.ReorderList(live.F(items), key, func(it T, _ ui.ListRow) {
 		k := key(it)
-		live.On(func() string { x, i, n := at(k); return fmt.Sprint(i, n, x) }, func(string) {
+		// Quote fields: moving a word between a label's name and description
+		// must update the row and its edit handler too.
+		live.On(func() string { x, i, n := at(k); return fmt.Sprintf("%d %d %#v", i, n, x) }, func(string) {
 			if x, i, n := at(k); i >= 0 {
 				row(x, i, n)
 			}
@@ -603,7 +622,8 @@ func settingPick[T comparable](label string, sel *T, opts []kit.Option[T], chang
 
 // privacyView is a page of 隐私与安全: masking with its log (the keychain's
 // state stands by its title), the sender security checks, remote images with
-// the senders trusted to load them, or the blocked senders.
+// the senders trusted to load them, the forwarding services, 网络隐私's
+// connections, or the blocked senders.
 func (p *settingsPage) privacyView(sec string) {
 	switch sec {
 	case "masking":
@@ -614,6 +634,8 @@ func (p *settingsPage) privacyView(sec string) {
 		pageHeading(pageName(sec), i18n.T("settings.remote_images.page.sub"))
 	case "simplelogin":
 		pageHeading(pageName(sec), i18n.T("settings.simplelogin.sub"))
+	case "network":
+		pageHeading(pageName(sec), i18n.T("settings.network.sub"))
 	default:
 		pageHeading(pageName(sec), i18n.T("settings.blocked.sub"))
 	}
@@ -629,6 +651,8 @@ func (p *settingsPage) privacyView(sec string) {
 	case "simplelogin":
 		p.simpleLoginView()
 		p.appleRelayView() // Apple's private relay (ADR 0058): the other forwarding service
+	case "network":
+		p.networkView()
 	default:
 		p.blockedView()
 	}

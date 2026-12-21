@@ -11,6 +11,7 @@ import (
 
 // Service is the subset of the mail engine the web UI pages call.
 type Service interface {
+	AccountOpenPGP(ctx context.Context, accountID int64) (core.AccountOpenPGP, error)
 	AddAttachmentAt(ctx context.Context, draftID, revision int64, srcPath string, inline bool) (core.DraftAttachment, int64, error)
 	AnswerQuestion(ctx context.Context, id int64, round int, answers [][]string) error
 	ApplyEditedProposal(ctx context.Context, approvalID int64, edited string) error
@@ -27,6 +28,7 @@ type Service interface {
 	DraftForApproval(ctx context.Context, approvalID int64) (int64, error)
 	DraftImageFiles(ctx context.Context, draftID int64, cids []string) ([]core.InlineImage, error)
 	DraftSMIMEStatus(ctx context.Context, draftID int64) (core.DraftSMIMEStatus, error)
+	FlushServerDraft(ctx context.Context, draftID int64) error
 	EditProposedRule(ctx context.Context, id int64) (core.Rule, error)
 	FailQuestion(ctx context.Context, conv int64, question string, quoted []int64, reason string) error
 	ForgetImageFailure(urls []string)
@@ -57,6 +59,8 @@ type Service interface {
 	ModelName(ctx context.Context, ref string) string
 	NewConversation(ctx context.Context, kind string, draftID int64) (core.Conversation, error)
 	NewMailtoDraft(ctx context.Context, accountID int64, link string) (core.Draft, error)
+	OpenPGPMessage(ctx context.Context, messageID int64) (core.OpenPGPView, error)
+	OpenPGPRecipientKeys(ctx context.Context, addrs []string) ([]core.OpenPGPRecipient, error)
 	QuoteShown(ctx context.Context, draftID int64, block string) (string, error)
 	ReadingLanguage(ctx context.Context) string
 	RemoveAttachmentAt(ctx context.Context, draftID, attachmentID, revision int64) (int64, error)
@@ -77,6 +81,7 @@ type Service interface {
 	SetDraftSignature(ctx context.Context, id, signatureID, revision int64) (core.Draft, error)
 	SetDraftFrom(ctx context.Context, id, accountID, identityID, revision int64) (core.Draft, error)
 	SetDraftModel(ctx context.Context, draftID int64, model string) error
+	SetDraftOpenPGP(ctx context.Context, draftID, revision int64, o core.DraftOpenPGP) (core.Draft, error)
 	SetDraftSMIME(ctx context.Context, draftID int64, sign, encrypt *bool, pinnedCerts map[string]string) (core.DraftSMIMEStatus, error)
 	SignatureEditor(ctx context.Context, id int64) (string, error)
 	SignatureShown(ctx context.Context, block string) (string, error)

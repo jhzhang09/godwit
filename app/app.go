@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -79,6 +80,9 @@ type Platform interface {
 	// it, in CSS pixels: top for the collapsing sticky header and bottom for the
 	// floating reply card. Used when system native glass is unavailable. UI thread only.
 	BodyGlass(view ui.NativeWebView, top, bottom BodyGlassRect)
+	// BodyPan scrolls what a body's page shows at x, y sideways by dx, in CSS
+	// pixels: the page gets no wheel of its own. UI thread only.
+	BodyPan(view ui.NativeWebView, x, y, dx int)
 	// TranslateBody replaces only the body's text nodes; nil shows the original.
 	TranslateBody(message int64, texts map[string]string)
 	ShowSecureBody(message int64, html, text string, truncated bool)
@@ -215,11 +219,13 @@ type App struct {
 	cards         *smime.Session
 	cardsPrepared bool
 
-	svc   Service
-	plat  Platform
-	post  func(func())
-	clock Clock
-	oauth OAuthFlow
+	svc           Service
+	plat          Platform
+	post          func(func())
+	postNoBump    func(func())
+	clock         Clock
+	oauth         OAuthFlow
+	pendingDrafts map[draftRequest]bool
 
 	ctx      context.Context // cancelled by Close or Start's ctx
 	cancel   context.CancelFunc
@@ -253,6 +259,7 @@ type App struct {
 	scopeSavedVer uint64                 // the scopeVer whose save finished
 	taskModels    map[string]bool        // the reader's tasks ("summarize", "translate", "" quick replies) core has a model for, and "labels"
 	tasks         latest                 // refreshTasks' reads; only the newest answer counts
+	pendingDo     atomic.Int32           // in-flight App.do calls whose done callback has not finished
 
 	settingsOK           core.Settings                                                      // the last settings the Service confirmed; a failed save reverts to them
 	settingsGen          uint64                                                             // bumped per settings save; only the newest one's result counts
@@ -297,7 +304,7 @@ type App struct {
 	latest                       string         // a newer version the update feed offers (watchLatest); "" none
 	recentSearches               []recentSearch
 	recentSearchesLoaded         bool
-	latestInstalls               bool           // it installs itself and waits for a relaunch
+	latestInstalls               bool // it installs itself and waits for a relaunch
 
 	dirty             []events.Event // events since the last refresh
 	refreshStop       func()         // the pending throttled refresh; nil when none
@@ -317,11 +324,15 @@ type App struct {
 	syncing    map[int64]bool      // accounts syncing now
 	syncAsked  map[int64]bool      // accounts whose SyncNow, asked for here, has not returned
 	syncErr    map[int64]syncFail  // each account's failing sync, until it syncs
+	syncTopic  *live.Topic         // what the sync status reads of syncing, syncErr, syncedAt (syncChanged)
+	minute     *ui.Signal[int]     // the window's minute, for the ages the sync status shows (minuteTick)
 	syncOpen   bool                // the sync status's account list shows
 	syncedAt   time.Time           // the last successful sync; zero before one
 	syncedAtBy map[int64]time.Time // each account's last successful sync since launch
 	ticking    bool                // a minute tick redraws the sync age
 	offScreen  bool                // the main window is out of sight (SetOffScreen): hidden to the menu bar, or minimized
+
+	syncProgress map[int64]events.Progress // latest snapshot of each active round
 
 	addAccount *onboarding // the add-account sheet; nil when closed
 	mail       *mailPage   // the Mail section
@@ -378,7 +389,7 @@ type App struct {
 func init() { kit.FieldOf = live.FieldOf }
 
 func New(d Deps) *App {
-	a := &App{settings: d.Settings, settingsOK: d.Settings, setLanguage: d.SetLanguage, svc: d.Svc, plat: d.Platform, post: live.Post(d.Post), clock: d.Clock, oauth: d.OAuth, sysLang: d.SystemLanguage, vibrancy: d.Vibrancy, externalAlways: d.ExternalAlways, appUnread: -1, mcpEnv: mcpclients.Local}
+	a := &App{settings: d.Settings, settingsOK: d.Settings, setLanguage: d.SetLanguage, svc: d.Svc, plat: d.Platform, post: live.Post(d.Post), postNoBump: d.Post, clock: d.Clock, oauth: d.OAuth, sysLang: d.SystemLanguage, vibrancy: d.Vibrancy, externalAlways: d.ExternalAlways, appUnread: -1, mcpEnv: mcpclients.Local}
 	kit.Glass = d.Vibrancy // dialogs frost their panels over a window on a material
 	if a.setLanguage == nil {
 		a.setLanguage = func(tag string) { i18n.SetLanguage(cmp.Or(tag, a.sysLang)) }
@@ -409,7 +420,9 @@ func New(d Deps) *App {
 	a.pages[PageKit] = &kitPage{}
 	a.dev = d.Dev
 	a.syncing, a.syncAsked, a.syncErr, a.syncedAtBy = map[int64]bool{}, map[int64]bool{}, map[int64]syncFail{}, map[int64]time.Time{}
+	a.syncProgress = map[int64]events.Progress{}
 	a.undoToasts = map[int64]bool{}
+	a.syncTopic = live.NewTopic()
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	if d.SmartCardReader {
 		a.cards = smime.NewSession(a.ctx)
@@ -435,13 +448,27 @@ func (a *App) Start(ctx context.Context) {
 				if !ok {
 					return
 				}
-				a.onUI(func() { a.onEvent(ev) })
+				a.postEvent(ev)
 			}
 		}
 	}()
 	a.load()
 	a.checkLoginItem()
 	a.after(latestFirst, a.watchLatest)
+}
+
+func (a *App) postEvent(ev events.Event) {
+	if ev.Type != events.MessagesChanged {
+		a.onUI(func() { a.onEvent(ev) })
+		return
+	}
+	// Invalidate prefetch and queue the refresh now. Only the refresh
+	// changes visible state, and its timer already bumps the UI.
+	a.postNoBump(func() {
+		if a.ctx.Err() == nil {
+			a.onEvent(ev)
+		}
+	})
 }
 
 // latestFirst leaves the updater's own check at launch, which may start
@@ -455,8 +482,12 @@ func (a *App) watchLatest() {
 }
 
 // readLatest asks the update feed for a newer version, for the sidebar's
-// update card and About's button.
+// update card and About's button; not while automatic update checks are
+// off (Settings.UpdateChecks), when only Check for Updates asks.
 func (a *App) readLatest() {
+	if !a.settings.UpdateChecks {
+		return
+	}
 	var v string
 	var auto bool
 	a.do(func(ctx context.Context) (err error) {
@@ -464,7 +495,7 @@ func (a *App) readLatest() {
 		auto = a.plat.UpdatesInstallThemselves()
 		return err
 	}, func(err error) {
-		if err == nil {
+		if err == nil && a.settings.UpdateChecks {
 			a.latest, a.latestInstalls = v, auto
 		} // a dev build, offline: Check for Updates says why
 	})
@@ -655,7 +686,7 @@ func (a *App) load() {
 			old := a.settings
 			a.settings, a.settingsOK = st, st
 			if !sameSettings(old, st) {
-				a.settingsEffects(old, st)
+				a.settingsEffects(old, st, first)
 			}
 		}
 		if avatars == trustChanged {
@@ -671,6 +702,7 @@ func (a *App) load() {
 		}
 		gone := func(id int64, _ bool) bool { _, ok := unread[id]; return !ok } // a removed account
 		maps.DeleteFunc(a.syncing, gone)
+		maps.DeleteFunc(a.syncProgress, func(id int64, _ events.Progress) bool { return gone(id, false) })
 		maps.DeleteFunc(a.syncErr, func(id int64, _ syncFail) bool { return gone(id, false) })
 		switch {
 		case len(accs) == 0 && a.route.Page != PageOnboarding:
@@ -849,10 +881,11 @@ func (a *App) ComposeWindowsChanged() {
 	}
 }
 
-// onUI posts f to the UI thread unless the App has closed by then.
+// onUI posts f to the UI thread unless the App has closed by then. The
+// post Bumps after f (live.Post): a Bump here too would make every Page
+// anew twice.
 func (a *App) onUI(f func()) {
 	a.post(func() {
-		defer live.Bump()
 		if a.ctx.Err() == nil {
 			f()
 		}
@@ -863,10 +896,16 @@ func (a *App) onUI(f func()) {
 // cancelled fn's context first.
 func (a *App) do(fn func(ctx context.Context) error, done func(err error)) {
 	ctx := a.ctx
+	if done != nil {
+		a.pendingDo.Add(1)
+	}
 	go func() {
 		err := fn(ctx)
 		if done != nil {
-			a.onUI(func() { done(err) })
+			a.onUI(func() {
+				defer a.pendingDo.Add(-1)
+				done(err)
+			})
 		}
 	}()
 }
@@ -922,6 +961,8 @@ func (a *App) after(d time.Duration, f func()) (stop func()) {
 		a.onUI(func() {
 			if !stopped {
 				f()
+			} else {
+				live.Unchanged()
 			}
 		})
 	})

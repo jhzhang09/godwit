@@ -5,6 +5,7 @@
 # interface needs it, add it to uiOnly in bind.go (ui_methods.txt); if it
 # should not be on the wire at all, add it to hidden there instead.
 AccountIcon
+AccountOpenPGP
 AddAccount
 AddAddressBook
 AddAttachment
@@ -75,6 +76,7 @@ ExportAccounts
 FailQuestion
 FetchModels
 Find
+FindMessagesByMessageID
 FirstTimeRecipients
 GetAppleRelayForward
 GetAttachment
@@ -142,6 +144,12 @@ MoveToRole
 NewConversation
 NewDraft
 NewMailtoDraft
+OpenDraft
+OpenMessage
+OpenPGPKeys
+OpenPGPRecipientKeys
+OpenPGPStatus
+OpenServerDraft
 PendingLabels
 PendingMCPSends
 PendingOps
@@ -220,6 +228,7 @@ Send
 SendAcknowledged
 SendAcknowledgedRevision
 SendRevision
+SetAccountOpenPGP
 SetAddressBookCollectionEnabled
 SetAppleRelayMailbox
 SetConversationModel
@@ -227,6 +236,7 @@ SetDraftAccount
 SetDraftFrom
 SetDraftFromSimpleLoginAlias
 SetDraftModel
+SetDraftOpenPGP
 SetDraftSignature
 SetDraftSimpleLoginAlias
 SetFlags

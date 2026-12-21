@@ -7,6 +7,12 @@ import {
 } from "@platejs/basic-nodes/react";
 import { LinkPlugin } from "@platejs/link/react";
 import { ListPlugin, TaskListPlugin } from "@platejs/list-classic/react";
+import {
+  TableCellHeaderPlugin,
+  TableCellPlugin,
+  TablePlugin,
+  TableRowPlugin,
+} from "@platejs/table/react";
 import { type AnyPluginConfig, createSlatePlugin, NodeApi, TextApi } from "platejs";
 import {
   createPlatePlugin,
@@ -15,7 +21,7 @@ import {
   type PlateElementProps,
 } from "platejs/react";
 import React, { createContext, useContext } from "react";
-import { CID_SRC, deserialize, IMAGE_SRC, safeHref, toHTML } from "./html";
+import { CID_SRC, deserialize, IMAGE_SRC, safeHref, spreadsheet, toHTML } from "./html";
 
 /**
  * Owns paste and drop: nothing reaches Plate's parsers or Slate's fragment insert. A Slate
@@ -48,6 +54,12 @@ export const SafePastePlugin = createSlatePlugin({
           hasImage = html.includes("<img "); // only toHTML can emit this tag
         } catch {}
       }
+      const text = data.getData("text/plain");
+      if (editor.plugins.table && !fragment && !/<table\b/i.test(html)) {
+        const tsv = data.getData("text/tab-separated-values");
+        const grid = spreadsheet(tsv || text, !!tsv);
+        if (grid) html = grid;
+      }
       const nodes = html ? deserialize(editor, html, hasImage) : [];
       if (
         hasImage ||
@@ -57,10 +69,46 @@ export const SafePastePlugin = createSlatePlugin({
             (!TextApi.isText(n) && (n.type === "hr" || n.type === "table")),
         )
       ) {
+        // Leave the caret outside the last cell. Reuse an empty paragraph
+        // at the insertion point instead of leaving a blank line above it.
+        const at = editor.selection?.anchor.path[0];
+        const inTable = at !== undefined && editor.children[at]?.type === "table";
+        if (
+          nodes.at(-1)?.type === "table" &&
+          at !== undefined &&
+          editor.children[at]?.type === "p" &&
+          editor.api.isCollapsed() &&
+          NodeApi.string(editor.children[at]) === ""
+        ) {
+          editor.tf.insertNodes(nodes, { at: [at] });
+          const next = at + nodes.length;
+          if (next < editor.children.length) {
+            editor.tf.select(editor.api.start([next]));
+          } else if (editor.children.length > 0) {
+            const end = editor.children.length - 1;
+            if (editor.children[end]?.type === "table") {
+              editor.tf.insertNodes({ type: "p", children: [{ text: "" }] }, { at: [end + 1] });
+              editor.tf.select(editor.api.start([end + 1]));
+            } else {
+              editor.tf.select(editor.api.start([end]));
+            }
+          }
+          return;
+        }
         editor.tf.insertFragment(nodes);
+        const end = editor.selection?.focus.path[0];
+        if (
+          nodes.at(-1)?.type === "table" &&
+          end !== undefined &&
+          editor.children[end]?.type === "table" &&
+          !inTable
+        ) {
+          if (!editor.children[end + 1])
+            editor.tf.insertNodes({ type: "p", children: [{ text: "" }] }, { at: [end + 1] });
+          editor.tf.select(editor.api.start([end + 1]));
+        }
         return;
       }
-      const text = data.getData("text/plain");
       if (!text) return;
       // The caret's marks (the leaf's, or what the user toggled, {} included) for every line:
       // insertBreak clears them, and the new line would take the split leaf's instead.
@@ -246,89 +294,6 @@ export const HrPlugin = createPlatePlugin({
   },
 });
 
-export const TablePlugin = createPlatePlugin({
-  key: "table",
-  node: { isElement: true },
-  render: {
-    node: ({ attributes, children }) =>
-      React.createElement(
-        "table",
-        { ...attributes, className: "my-2 w-full border-collapse text-sm" },
-        React.createElement("tbody", null, children),
-      ),
-  },
-  parsers: {
-    html: {
-      deserializer: {
-        rules: [{ validNodeName: "TABLE" }],
-        parse: () => ({ type: "table" }),
-      },
-    },
-  },
-});
-
-export const TableRowPlugin = createPlatePlugin({
-  key: "tr",
-  node: { isElement: true },
-  render: {
-    node: ({ attributes, children }) => React.createElement("tr", attributes, children),
-  },
-  parsers: {
-    html: {
-      deserializer: {
-        rules: [{ validNodeName: "TR" }],
-        parse: () => ({ type: "tr" }),
-      },
-    },
-  },
-});
-
-export const TableCellPlugin = createPlatePlugin({
-  key: "td",
-  node: { isElement: true },
-  render: {
-    node: ({ attributes, children }) =>
-      React.createElement(
-        "td",
-        { ...attributes, className: "border border-border px-2.5 py-1.5 align-top min-w-[60px]" },
-        children,
-      ),
-  },
-  parsers: {
-    html: {
-      deserializer: {
-        rules: [{ validNodeName: "TD" }],
-        parse: () => ({ type: "td" }),
-      },
-    },
-  },
-});
-
-export const TableHeaderCellPlugin = createPlatePlugin({
-  key: "th",
-  node: { isElement: true },
-  render: {
-    node: ({ attributes, children }) =>
-      React.createElement(
-        "th",
-        {
-          ...attributes,
-          className:
-            "border border-border bg-muted/40 px-2.5 py-1.5 text-left font-medium align-top min-w-[60px]",
-        },
-        children,
-      ),
-  },
-  parsers: {
-    html: {
-      deserializer: {
-        rules: [{ validNodeName: "TH" }],
-        parse: () => ({ type: "th" }),
-      },
-    },
-  },
-});
-
 /** The draft's images as data: URLs by Content-ID (Go's ComposeState.Images), for DraftImagePlugin. */
 export const DraftImages = createContext<Record<string, string>>({});
 
@@ -394,13 +359,30 @@ export const plugins: AnyPluginConfig[] = [
   ParagraphFormatPlugin,
   BlockStyleInjectPlugin,
   HrPlugin,
-  TablePlugin,
-  TableRowPlugin,
-  TableCellPlugin,
-  TableHeaderCellPlugin,
   linkPlugin,
   ListPlugin.configurePlugin(TaskListPlugin, { enabled: false }),
   BlockquotePlugin,
+  TablePlugin.withComponent((props) =>
+    React.createElement(
+      PlateElement,
+      {
+        ...props,
+        as: "table",
+        className:
+          "my-2 border-collapse [&_td]:border [&_th]:border [&_td]:border-current/40 [&_th]:border-current/40 [&_td]:px-2 [&_th]:px-2 [&_td]:py-1 [&_th]:py-1 [&_th]:font-bold [&_th]:align-top [&_td]:align-top [&_p]:m-0",
+      },
+      React.createElement("tbody", null, props.children),
+    ),
+  )
+    .configurePlugin(TableRowPlugin, { render: { as: "tr" } })
+    .configurePlugin(TableCellPlugin, {
+      render: { as: "td" },
+      node: { dangerouslyAllowAttributes: [] },
+    })
+    .configurePlugin(TableCellHeaderPlugin, {
+      render: { as: "th" },
+      node: { dangerouslyAllowAttributes: [] },
+    }),
   DraftImagePlugin,
   SafePastePlugin,
   HeldPlugin,

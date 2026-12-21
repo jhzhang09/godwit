@@ -18,11 +18,14 @@ vi.mock("@/mygo", () => ({
     latest: vi.fn(),
     setAccount: vi.fn(),
     setSignature: vi.fn(),
+    setOpenPGP: vi.fn(),
+    openPGPMissing: vi.fn(),
     setFrom: vi.fn(),
     setAlias: vi.fn(),
     confirmFrom: vi.fn(),
     aliasOptions: vi.fn(),
     newAlias: vi.fn(),
+    setFormat: vi.fn(),
     addAttachments: vi.fn(),
     addImage: vi.fn(),
     attachDropped: vi.fn(),
@@ -151,10 +154,12 @@ const state = {
   images: {},
   revision: 7,
   updatedAt: new Date(2026, 9, 10, 9, 5).getTime(),
+  openpgp: { available: false, sign: false, encrypt: "off" },
   scheduledFor: 0,
   theme,
   locale: "zh-Hans",
   fromProgram: false,
+  format: "html",
   wit: { enabled: false, translateOnly: false, skills: [], languages: [], chips: [], model: "" },
 };
 const noWarnings = { sent: false, conflict: false, warnings: [], digest: "", blocked: null };
@@ -737,6 +742,7 @@ test("account switch keeps body", async () => {
     updatedAt: new Date(2026, 9, 10, 11, 42).getTime(),
     replyTo: "",
     cc: [],
+    openpgp: { available: false, sign: false, encrypt: "off" },
   });
   render(<ComposePage />);
   const el = await body();
@@ -763,6 +769,7 @@ const asShop = {
   conflict: false,
   fromAddress: shop.email,
   signatureHtml: "<p>Work signature</p>",
+  openpgp: { available: false, sign: false, encrypt: "off" },
   updatedAt: state.updatedAt,
   replyTo: "",
   cc: ["manual@x.com"],
@@ -1070,6 +1077,7 @@ test("picking a signature saves the body first and shows the new one", async () 
     conflict: false,
     signatureHtml: "<p>-- work sig</p>",
     updatedAt: new Date(2026, 9, 10, 11, 42).getTime(),
+    openpgp: { available: false, sign: false, encrypt: "off" },
   });
   render(<ComposePage />);
   const el = await body();
@@ -1083,6 +1091,52 @@ test("picking a signature saves the body first and shows the new one", async () 
   expect(await screen.findByText("-- work sig")).toBeInTheDocument();
   expect(screen.queryByText("-- me")).not.toBeInTheDocument();
   expect(el).toHaveValue("正文!");
+});
+
+test("switches the body to plain text and back, saving first", async () => {
+  const change = (format: string, body: string, revision: number) => ({
+    revision,
+    attachments: [],
+    conflict: false,
+    signatureHtml: "-- \nme",
+    updatedAt: state.updatedAt,
+    accounts: state.accounts,
+    signatures: [],
+    from: 1,
+    identity: 0,
+    quote: "> 原文",
+    to: state.to,
+    cc: [],
+    bcc: [],
+    replyTo: "",
+    subject: state.subject,
+    body,
+    fromProgram: false,
+    format,
+    openpgp: { available: false, sign: false, encrypt: "off" },
+  });
+  vi.mocked(api.setFormat)
+    .mockResolvedValueOnce(change("plain", "<p>正文!</p><p>  第二段</p>", 9))
+    .mockResolvedValueOnce(change("html", "<p>a<br>b</p>", 11));
+  render(<ComposePage />);
+  fireEvent.change(await body(), { target: { value: "正文!" } });
+  await userEvent.click(screen.getByRole("button", { name: "纯文本" }));
+  await waitFor(() => expect(api.setFormat).toHaveBeenCalledWith("plain", 8));
+  expect(api.save).toHaveBeenCalledWith(expect.objectContaining({ body: "正文!" }));
+  expect(order(vi.mocked(api.save))).toBeLessThan(order(vi.mocked(api.setFormat)));
+  const plain = await body();
+  expect(plain).toHaveValue("正文!\n\n  第二段");
+  expect(plain).toHaveClass("font-mono");
+  const sig = screen.getByText(/^-- /).closest('[data-slot="signature-preview"]');
+  expect(sig).toHaveClass("whitespace-pre-wrap");
+  expect(screen.getByRole("button", { name: "纯文本" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: "纯文本" })).toBeEnabled();
+
+  fireEvent.change(plain, { target: { value: "a\nb" } });
+  await userEvent.click(screen.getByRole("button", { name: "纯文本" }));
+  await waitFor(() => expect(api.setFormat).toHaveBeenLastCalledWith("html", expect.any(Number)));
+  expect(api.save).toHaveBeenLastCalledWith(expect.objectContaining({ body: "<p>a<br>b</p>" }));
+  expect(await body()).toHaveValue("<p>a<br>b</p>"); // the rich editor (mocked) on the HTML
 });
 
 test("a signature laid out with a table shows as its HTML, table kept", async () => {
@@ -1116,12 +1170,112 @@ test("signature preview matches body typography and keeps inline font/color styl
   expect(span.getAttribute("style")).toContain("color:");
 });
 
+test("OpenPGP: the menu signs and encrypts, and names the recipients without a key (ADR 0046)", async () => {
+  const pgp = (encrypt: string) => ({ available: true, sign: true, encrypt });
+  vi.mocked(api.load).mockResolvedValue({ ...state, openpgp: pgp("auto") });
+  vi.mocked(api.openPGPMissing).mockResolvedValue(["a@x.com"]);
+  vi.mocked(api.setOpenPGP).mockResolvedValue({
+    revision: 8,
+    attachments: [],
+    conflict: false,
+    signatureHtml: "<p>-- me</p>",
+    updatedAt: 0,
+    openpgp: pgp("on"),
+  });
+  render(<ComposePage />);
+  await body();
+  const button = screen.getByRole("button", { name: "OpenPGP" });
+  expect(button).toBeInTheDocument();
+  expect(button).toHaveTextContent("已签名"); // auto, a key missing: signed only
+  await waitFor(() => expect(api.openPGPMissing).toHaveBeenCalledWith(["a@x.com"]));
+  expect(await screen.findByText("没有 a@x.com 的密钥：将不加密发送")).toBeInTheDocument();
+  vi.mocked(api.popupMenu).mockImplementationOnce(async (entries) => {
+    expect(entries.find((e) => e.id === "sign")?.checked).toBe(true);
+    expect(entries.find((e) => e.id === "encrypt:auto")?.checked).toBe(true);
+    return "encrypt:on";
+  });
+  await userEvent.click(button);
+  await waitFor(() => expect(api.setOpenPGP).toHaveBeenCalledWith(true, "on", 7));
+  expect(await screen.findByText("没有 a@x.com 的密钥：无法加密发送")).toBeInTheDocument();
+  expect(button).toHaveTextContent("已签名 · 已加密");
+});
+
+test("OpenPGP is hidden while the account has no key", async () => {
+  render(<ComposePage />);
+  await body();
+  expect(screen.queryByRole("button", { name: "OpenPGP" })).not.toBeInTheDocument();
+  expect(api.openPGPMissing).not.toHaveBeenCalled();
+});
+
+test("OpenPGP auto shows Encrypted only after the lookup for current recipients succeeds", async () => {
+  let resolveLookup!: (v: string[]) => void;
+  let rejectLookup!: (e: Error) => void;
+  vi.mocked(api.load).mockResolvedValue({
+    ...state,
+    openpgp: { available: true, sign: true, encrypt: "auto" },
+  });
+  vi.mocked(api.openPGPMissing).mockImplementationOnce(
+    () =>
+      new Promise((res) => {
+        resolveLookup = res;
+      }),
+  );
+  render(<ComposePage />);
+  await body();
+  const button = screen.getByRole("button", { name: "OpenPGP" });
+  expect(button).toHaveTextContent("已签名");
+  expect(button).not.toHaveTextContent("已加密");
+  await waitFor(() => expect(resolveLookup).toBeDefined());
+  resolveLookup([]);
+  await waitFor(() => expect(button).toHaveTextContent("已签名 · 已加密"));
+
+  // Changing recipients clears the previous success and failure does not show Encrypted.
+  vi.mocked(api.openPGPMissing).mockImplementationOnce(
+    () =>
+      new Promise((_, rej) => {
+        rejectLookup = rej;
+      }),
+  );
+  const toInput = screen.getByRole("combobox", { name: "收件人" });
+  await userEvent.type(toInput, "b@x.com{Enter}");
+  expect(button).not.toHaveTextContent("已加密");
+  await waitFor(() => expect(rejectLookup).toBeDefined());
+  rejectLookup(new Error("gpg failed"));
+  await waitFor(() => expect(api.openPGPMissing).toHaveBeenCalledTimes(2));
+  expect(button).toHaveTextContent("已签名");
+  expect(button).not.toHaveTextContent("已加密");
+});
+
+test("OpenPGP stays visible when the account has no key if sign or encrypt is still set", async () => {
+  vi.mocked(api.load).mockResolvedValue({
+    ...state,
+    openpgp: { available: false, sign: true, encrypt: "on" },
+  });
+  vi.mocked(api.setOpenPGP).mockResolvedValue({
+    revision: 8,
+    attachments: [],
+    conflict: false,
+    signatureHtml: "<p>-- me</p>",
+    updatedAt: 0,
+    openpgp: { available: false, sign: false, encrypt: "off" },
+  });
+  render(<ComposePage />);
+  await body();
+  const button = screen.getByRole("button", { name: "OpenPGP" });
+  expect(button).toBeInTheDocument();
+  expect(button).not.toHaveTextContent("已加密");
+  vi.mocked(api.popupMenu).mockImplementationOnce(async () => "encrypt:off");
+  await userEvent.click(button);
+  await waitFor(() => expect(api.setOpenPGP).toHaveBeenCalledWith(true, "off", 7));
+});
+
 test("picking an identity sends as it, with its signature and Reply-To", async () => {
   vi.mocked(api.setFrom).mockResolvedValue({
     revision: 8,
     attachments: [],
     conflict: false,
     signatureHtml: "<p>-- Acme</p>",
+    openpgp: { available: false, sign: false, encrypt: "off" },
     updatedAt: new Date(2026, 9, 10, 11, 42).getTime(),
     replyTo: "team@x.com",
     cc: [],
@@ -1148,6 +1302,7 @@ test("picking an identity shown as a mailbox on a reply puts its group in Cc (AD
     attachments: [],
     conflict: false,
     signatureHtml: "<p>-- Acme</p>",
+    openpgp: { available: false, sign: false, encrypt: "off" },
     updatedAt: new Date(2026, 9, 10, 11, 42).getTime(),
     replyTo: "",
     cc: ["contact@x.com"],
@@ -1185,6 +1340,7 @@ test("switching to a SimpleLogin alias takes the identity's group out of Cc for 
     attachments: [],
     conflict: false,
     signatureHtml: "<p>-- me</p>",
+    openpgp: { available: false, sign: false, encrypt: "off" },
     updatedAt: new Date(2026, 9, 10, 11, 42).getTime(),
     replyTo: "",
     cc: ["bob@x.com"], // the group went, the Cc the user added stays
@@ -1226,6 +1382,7 @@ test("an account switch that conflicts reverts the pill", async () => {
     updatedAt: 0,
     replyTo: "",
     cc: [],
+    openpgp: { available: false, sign: false, encrypt: "off" },
   });
   render(<ComposePage />);
   await body();
@@ -1257,6 +1414,7 @@ test("an alias of another account moves the draft and binds the alias in one cal
     attachments: [],
     conflict: false,
     signatureHtml: "<p>-- work</p>",
+    openpgp: { available: false, sign: false, encrypt: "off" },
     updatedAt: new Date(2026, 9, 10, 11, 42).getTime(),
     replyTo: "",
     cc: [],
@@ -1304,6 +1462,7 @@ test("attachments: add reports oversize, × removes", async () => {
     notImage: [],
     failed: ["bad.bin"],
     updatedAt: new Date(2026, 9, 10, 11, 43).getTime(),
+    openpgp: { available: false, sign: false, encrypt: "off" },
   });
   vi.mocked(api.removeAttachment).mockResolvedValue({
     revision: 10,
@@ -1311,6 +1470,7 @@ test("attachments: add reports oversize, × removes", async () => {
     conflict: false,
     signatureHtml: "<p>-- me</p>",
     updatedAt: 0,
+    openpgp: { available: false, sign: false, encrypt: "off" },
   });
   render(<ComposePage />);
   await body();
@@ -1340,6 +1500,7 @@ test("insert image: adds one for the body and saves it there; a file no image is
     images: [{ cid, url: "data:image/png;base64,AA==" }],
     notImage: ["scan.heic"],
     updatedAt: 0,
+    openpgp: { available: false, sign: false, encrypt: "off" },
   });
   vi.mocked(api.save).mockResolvedValue({ revision: 9, conflict: false });
   render(<ComposePage />);
@@ -1480,6 +1641,7 @@ test("a conflict stopping the adding part way still lists the files added", asyn
     conflict: true,
     signatureHtml: "<p>-- me</p>",
     updatedAt: 0,
+    openpgp: { available: false, sign: false, encrypt: "off" },
     tooLarge: [],
     failed: [],
     images: [],
@@ -1519,6 +1681,7 @@ describe("files dropped from the file manager", () => {
       images: [],
       notImage: [],
       updatedAt: 0,
+      openpgp: { available: false, sign: false, encrypt: "off" },
     });
     render(<ComposePage />);
     await body();
@@ -1550,6 +1713,7 @@ describe("files dropped from the file manager", () => {
       failed: [],
       notImage: [],
       updatedAt: 0,
+      openpgp: { available: false, sign: false, encrypt: "off" },
     };
     vi.mocked(api.attachDropped)
       .mockResolvedValueOnce({

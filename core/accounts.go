@@ -24,6 +24,7 @@ import (
 	"github.com/godwit-email/godwit/backend"
 	"github.com/godwit-email/godwit/core/auth"
 	"github.com/godwit-email/godwit/core/events"
+	"github.com/godwit-email/godwit/core/gateway"
 	"github.com/godwit-email/godwit/core/mailsync"
 	"github.com/godwit-email/godwit/core/store"
 	"github.com/zalando/go-keyring"
@@ -502,14 +503,52 @@ func b2i(b bool) int {
 const accountCols = `id, email, name, alias, COALESCE((SELECT html FROM signatures WHERE id = signature_id), ''), username, is_default, sync_limit, recv_auth, status,
 	recv_host, recv_port, recv_security, send_host, send_port, send_security, smtp_reauth, provider, status_detail,
 	sync_since_months, (SELECT count(*) FROM folders WHERE account_id = accounts.id), signature_id, icon, ai_instructions, oauth_client_id, label_keywords, kind, receive_only,
-	recv_protocol, send_protocol, features, recv_path, send_auth, position, send_username, imap_poll_minutes,
- EXISTS(SELECT 1 FROM settings WHERE key='smime.sign.' || accounts.id),
- EXISTS(SELECT 1 FROM settings WHERE key='smime.encrypt.' || accounts.id),
- COALESCE((SELECT value FROM settings WHERE key='smime.cert.' || accounts.id), ''),
- EXISTS(SELECT 1 FROM settings WHERE key='smime.allow_weak_key.' || accounts.id)`
+	recv_protocol, send_protocol, features, recv_path, send_auth, position, send_username, imap_poll_minutes, compose_format, COALESCE(parent_id, 0), server_drafts,
+	EXISTS(SELECT 1 FROM settings WHERE key='smime.sign.' || accounts.id),
+	EXISTS(SELECT 1 FROM settings WHERE key='smime.encrypt.' || accounts.id),
+	COALESCE((SELECT value FROM settings WHERE key='smime.cert.' || accounts.id), ''),
+	EXISTS(SELECT 1 FROM settings WHERE key='smime.allow_weak_key.' || accounts.id)`
 
 // ErrAccountNotFound is returned for an account id that does not exist.
 var ErrAccountNotFound = errors.New("account not found")
+
+// ErrAccountParent refuses an attachment that would not be one level deep
+// under a top-level mail account (ADR 0066): an account attached to itself,
+// to an account that is attached to another, to a local archive, a local
+// archive attached to anything, and an account that others are attached to.
+var ErrAccountParent = errors.New("an account can only be attached to a top-level mail account, one level deep")
+
+// checkParent is whether acc may be attached to parent (0: detached).
+// UpdateAccount calls it under parentMu.
+func (s *Service) checkParent(ctx context.Context, acc Account, parent int64) error {
+	if parent == 0 {
+		return nil
+	}
+	if parent == acc.ID {
+		return fmt.Errorf("%w: not to itself", ErrAccountParent)
+	}
+	if acc.Kind == KindLocalArchive {
+		return fmt.Errorf("%w: a local archive stays on its own", ErrAccountParent)
+	}
+	p, err := s.account(ctx, parent)
+	if err != nil {
+		return err
+	}
+	if p.Kind == KindLocalArchive {
+		return fmt.Errorf("%w: not to a local archive", ErrAccountParent)
+	}
+	if p.ParentID != 0 {
+		return fmt.Errorf("%w: account %d is attached to account %d", ErrAccountParent, p.ID, p.ParentID)
+	}
+	rows, err := s.db.Query(ctx, "SELECT 1 FROM accounts WHERE parent_id = ? LIMIT 1", acc.ID)
+	if err != nil {
+		return err
+	}
+	if len(rows.Values) > 0 {
+		return fmt.Errorf("%w: other accounts are attached to account %d", ErrAccountParent, acc.ID)
+	}
+	return nil
+}
 
 // ErrAccountExists refuses to add an address that is already an account: sign
 // it in again (Reauthorize, UpdatePassword) instead.
@@ -535,7 +574,9 @@ func scanAccount(r []any) Account {
 		Sending:   Server{store.Str(r[29]), store.Str(r[13]), int(store.Int(r[14])), Security(store.Str(r[15])), "", store.Str(r[32])},
 		Provider:  store.Str(r[17]), StatusDetail: store.Str(r[18]), SignatureID: store.Int(r[21]), Icon: store.Str(r[22]),
 		AIInstructions: store.Str(r[23]), OAuthClientID: store.Str(r[24]), LabelKeywords: store.Int(r[25]) == 1, Kind: store.Str(r[26]),
-		ReceiveOnly: store.Int(r[27]) == 1, Position: int(store.Int(r[33])), SendUsername: store.Str(r[34]), IMAPPollMinutes: int(store.Int(r[35])), SMIMESign: store.Int(r[36]) != 0, SMIMEEncrypt: store.Int(r[37]) != 0, SMIMECert: store.Str(r[38]), SMIMEAllowWeakKey: store.Int(r[39]) != 0,
+		ReceiveOnly: store.Int(r[27]) == 1, Position: int(store.Int(r[33])), SendUsername: store.Str(r[34]), IMAPPollMinutes: int(store.Int(r[35])), ComposeFormat: store.Str(r[36]),
+		ParentID: store.Int(r[37]), ServerDrafts: store.Int(r[38]) == 1,
+		SMIMESign: store.Int(r[39]) != 0, SMIMEEncrypt: store.Int(r[40]) != 0, SMIMECert: store.Str(r[41]), SMIMEAllowWeakKey: store.Int(r[42]) != 0,
 	}
 	if sendsViaReceiving(a.Receiving.Protocol) {
 		// EWS, JMAP, Graph and Gmail API send through the receiving server, whose
@@ -643,6 +684,7 @@ func (s *Service) RemoveAccount(ctx context.Context, id int64) error {
 	}); err != nil {
 		return err
 	}
+	s.outboxLocks.Delete(id) // both workers and explicit calls have stopped
 	// The account's row goes, and its mail with it (a default moves on).
 	s.accountsChanged(0)
 	s.bus.Publish(events.Event{Type: events.MessagesChanged, AccountID: id})
@@ -914,6 +956,15 @@ func (s *Service) UpdateAccount(ctx context.Context, id int64, p AccountPatch) (
 	if p.LabelKeywords != nil {
 		set("label_keywords", b2i(*p.LabelKeywords))
 	}
+	if p.ServerDrafts != nil {
+		set("server_drafts", b2i(*p.ServerDrafts))
+	}
+	if p.ComposeFormat != nil {
+		if *p.ComposeFormat != "" && !draftFormats[*p.ComposeFormat] {
+			return Account{}, fmt.Errorf("invalid compose format %q", *p.ComposeFormat)
+		}
+		set("compose_format", *p.ComposeFormat)
+	}
 	var iconStmts []sqlite.Statement
 	switch {
 	case p.IconImage != nil:
@@ -1000,6 +1051,16 @@ func (s *Service) UpdateAccount(ctx context.Context, id int64, p AccountPatch) (
 		set("status_detail", "")
 		set("smtp_reauth", 0)
 	}
+	if p.ParentID != nil {
+		// Check and write under parentMu after p.Servers's network checks, so two
+		// attachments cannot make a chain without holding the lock across network I/O.
+		s.parentMu.Lock()
+		defer s.parentMu.Unlock()
+		if err := s.checkParent(ctx, acc, *p.ParentID); err != nil {
+			return Account{}, err
+		}
+		set("parent_id", nullID(*p.ParentID))
+	}
 	var stmts []sqlite.Statement
 	for _, setting := range []struct {
 		prefix  string
@@ -1030,6 +1091,12 @@ func (s *Service) UpdateAccount(ctx context.Context, id int64, p AccountPatch) (
 	}
 	stmts = append(stmts, images...)
 	stmts = append(stmts, iconStmts...)
+	if p.ServerDrafts != nil && *p.ServerDrafts && !acc.ServerDrafts {
+		// From now on drafts reach the receiving server without the user (ADR 0050).
+		if e, ok := apiAudit(ctx, "UpdateAccount", id, acc.Receiving.Host); ok && e.Source != AuditUI {
+			stmts = append(stmts, gateway.Audit(e, s.secrets.Redact))
+		}
+	}
 	if p.Sync != nil && *p.Sync != acc.Sync && acc.Receiving.Protocol == auth.IMAP {
 		// Held mail outside a new count window can mask holes within it.
 		stmts = append(stmts, sqlite.Statement{SQL: "UPDATE folders SET snapshot_needed = 1 WHERE account_id = ?", Args: []any{id}})
@@ -1099,8 +1166,8 @@ func (s *Service) UpdateAccount(ctx context.Context, id int64, p AccountPatch) (
 	}
 	if p.Servers != nil {
 		s.redialWorker(id) // the next round dials the new servers
-	} else if p.Sync != nil || p.IMAPPollMinutes != nil && *p.IMAPPollMinutes != acc.IMAPPollMinutes {
-		s.wakeWorker(id) // the next round backfills or switches between IDLE and polling
+	} else if p.Sync != nil || p.ServerDrafts != nil && *p.ServerDrafts && !acc.ServerDrafts || p.IMAPPollMinutes != nil && *p.IMAPPollMinutes != acc.IMAPPollMinutes {
+		s.wakeWorker(id) // the next round backfills, stores the drafts or switches between IDLE and polling
 	}
 	if p.LabelKeywords != nil && *p.LabelKeywords && !acc.LabelKeywords { // the keywords already synced show at once
 		if err := s.importKeywordLabels(ctx, id); err != nil {

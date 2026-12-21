@@ -47,6 +47,7 @@ var table = []Error{
 	{Code: "not_on_server_yet", Err: core.ErrNotOnServerYet},
 	{Code: "stale_draft", Err: core.ErrStaleDraft},
 	{Code: "not_program_draft", Err: core.ErrNotProgramDraft},
+	{Code: "not_server_draft", Err: core.ErrNotServerDraft},
 	{Code: "not_synced", Err: core.ErrNotSynced},
 	{Code: "run_active", Err: core.ErrRunActive},
 	{Code: "security_scan_busy", Err: core.ErrSecurityScanBusy, Key: "settings.security.rescan.busy"},
@@ -60,6 +61,7 @@ var table = []Error{
 	{Code: "graph_consent", Err: core.ErrGraphConsent},
 	{Code: "account_not_found", Err: core.ErrAccountNotFound},
 	{Code: "account_exists", Err: core.ErrAccountExists},
+	{Code: "account_parent", Err: core.ErrAccountParent},
 	{Code: "bad_account_export", Err: core.ErrBadAccountExport},
 	{Code: "unsupported_export_version", Err: core.ErrUnsupportedExportVersion},
 	{Code: "address_book_not_found", Err: core.ErrAddressBookNotFound},
@@ -138,6 +140,7 @@ var table = []Error{
 	{Code: "mcp_send_composing", Err: core.ErrMCPSendComposing},
 	{Code: "mcp_send_busy", Err: core.ErrMCPSendBusy},
 	{Code: "no_ui", Err: core.ErrNoUI},
+	{Code: "no_window", Err: core.ErrNoWindow},
 	{Code: "no_outbox_draft", Err: core.ErrNoOutboxDraft},
 	{Code: "no_unsubscribe", Err: core.ErrNoUnsubscribe},
 	{Code: "unsubscribe_web", Err: core.ErrUnsubscribeWeb},
@@ -151,6 +154,9 @@ var table = []Error{
 	{Code: "smime_cert_invalid", Err: core.ErrSMIMECertInvalid},
 	{Code: "smime_cert_address_mismatch", Err: core.ErrSMIMECertAddressMismatch},
 	{Code: "smime_cert_no_email", Err: core.ErrSMIMECertNoEmail},
+	{Code: "gpg_not_found", Err: core.ErrGPGNotFound},
+	{Code: "openpgp_no_key", Err: core.ErrOpenPGPNoKey},
+	{Code: "openpgp_downgrade", Err: core.ErrOpenPGPDowngrade},
 	{Code: "canceled", Err: context.Canceled},
 	{Code: "deadline", Err: context.DeadlineExceeded},
 	{Code: "auth_failed", Err: backend.ErrAuthFailed, Key: "settings.account.detail.auth_rejected"}, // also a failed account check's cause; the account's own words for it
@@ -217,6 +223,12 @@ func NewCodec() *rpc.Codec {
 			return core.EgressApprovalRequired{Plugin: e.Plugin, Hosts: e.Hosts}
 		},
 		rpc.DecodeDetail[core.EgressApprovalRequired])
+	rpc.RegisterType(c, "openpgp_failed",
+		func(e *core.OpenPGPError) any { return *e },
+		rpc.DecodeDetail[core.OpenPGPError])
+	rpc.RegisterType(c, "openpgp_keys_missing",
+		func(e *core.OpenPGPKeysMissingError) any { return *e },
+		rpc.DecodeDetail[core.OpenPGPKeysMissingError])
 	// SimpleLogin's own refusal (a quota, a plan), its message fit to show as it is.
 	rpc.RegisterType(c, "simplelogin_error",
 		func(e *core.SimpleLoginError) any { return *e },
@@ -315,9 +327,15 @@ var uiOnly = map[string]bool{
 	"DevPreviewSignInCode": true,
 	// Whether the backend's tray shows its icon: the interface's window hides only where it can come back.
 	"TrayShown": true,
+	// Drafts created by the interface from external godwit: links (ADR 0043, 0070):
+	// full and mcp already mark every draft write through externalSourceKey.
+	"NewProgramDraft": true, "NewProgramMailtoDraft": true,
 	// 批准并发送 on a program's draft (ADR 0043): the approval stands for the user's click,
 	// so no program may give it. It sends nothing SendRevision could not.
 	"ApproveDraft": true,
+	// A closed compose window's draft goes to the server at once (ADR 0050); programs' drafts
+	// follow ServerDraftIdle like any other.
+	"FlushServerDraft": true,
 	// Settings' 全部去掉 for other apps' and Wit's reply dates, the user's way out when an agent
 	// wrote many: no program wipes them in bulk, and the undo writes rows past setDeadline's checks.
 	"RemoveAppAndWitDeadlines": true, "UndoRemoveAppAndWitDeadlines": true,
@@ -325,6 +343,9 @@ var uiOnly = map[string]bool{
 	"ThreadDeadline": true,
 	// 撤销 after the user sets, changes or removes a 回复日期: it writes any source's row past setDeadline's checks.
 	"UndoSetThreadDeadline": true,
+	// OpenPGP (ADR 0046): the gpg binary Godwit runs is chosen only in its interface, and a
+	// received message decrypted by the user's gpg goes only to its reader.
+	"SetGPGPath": true, "OpenPGPMessage": true,
 	// 收到就总结's controls on AI 功能: going on with a new model service and summarizing the
 	// last 30 days' unreplied mail send mail to a model unattended, so only the user's click
 	// gives them; the two reads only feed those controls.

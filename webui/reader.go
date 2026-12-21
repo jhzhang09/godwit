@@ -90,6 +90,19 @@ type ReaderGlass struct {
 // ReaderGlassed tells a reader page what the bars cover, as it scrolls.
 var ReaderGlassed = mygo.NewEvent[ReaderGlass]("readerGlass")
 
+// ReaderPan is a sideways scroll by DX over X, Y of a reader page, in CSS
+// pixels: native takes the page's wheel, and only the page knows what there
+// is wider than its box.
+type ReaderPan struct {
+	Binding int `json:"binding"`
+	X       int `json:"x"`
+	Y       int `json:"y"`
+	DX      int `json:"dx"`
+}
+
+// ReaderPanned gives a reader page a sideways scroll.
+var ReaderPanned = mygo.NewEvent[ReaderPan]("readerPan")
+
 // ReaderDeps is what Reader needs from the platform. The callbacks post to
 // the UI thread themselves. Each names a registration, not a physical page:
 // the UI thread drops the post if that registration has been released.
@@ -301,6 +314,7 @@ func (r *Reader) ShowSecureBody(id int64, html, text string, truncated bool) {
 		}
 	}()
 }
+
 // Translate displays translated text in the original body; nil restores the original.
 func (r *Reader) Translate(message int64, texts map[string]string) {
 	r.mu.Lock()
@@ -494,6 +508,13 @@ func (r *Reader) build(ctx context.Context, svc Service, message int64, state *b
 			m = *initial
 		} else if m, err = r.getMessage(ctx, svc, message, allowed); err != nil {
 			return ReaderBody{}, err
+		}
+	}
+	if core.OpenPGPKind(m) == "encrypted" {
+		// The user's gpg decrypts it for this page only (ADR 0046); the header
+		// says whether it could. Remote images stay blocked in decrypted mail.
+		if v, err := svc.OpenPGPMessage(ctx, message); err == nil && v.Decrypted {
+			m.HTML, m.Text, m.RemoteImagesBlocked, m.Truncated, allowed = v.HTML, v.Text, 0, false, false
 		}
 	}
 	st, err := svc.GetSettings(ctx)

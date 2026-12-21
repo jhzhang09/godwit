@@ -18,6 +18,7 @@ import (
 
 	"github.com/godwit-email/godwit/backend"
 	"github.com/godwit-email/godwit/backend/conn"
+	"github.com/godwit-email/godwit/core/auth"
 	"github.com/godwit-email/godwit/core/events"
 	"github.com/godwit-email/godwit/core/mail"
 	"github.com/godwit-email/godwit/core/store"
@@ -55,16 +56,23 @@ type attRow struct {
 	contentID               string
 	cachePath               string
 	accountID               int64
+	graphID                 string // immutable Graph ID; stable even when sync moves a message
 	at                      backend.Location
 	onServer                bool
 	contentHash             string // set for a local archive's message: read from its original
 }
 
+const loadAttachmentSQL = `SELECT a.part, a.encoding, a.charset, a.filename, a.content_type, a.size, a.inline, a.cache_path,
+	m.account_id, f.server_ref, l.server_ref, m.content_hash,
+	CASE WHEN ac.recv_protocol = ? AND m.server_id = l.server_ref THEN m.server_id END,
+	COALESCE(a.content_id, '')
+	FROM attachments a JOIN messages m ON m.id = a.message_id JOIN accounts ac ON ac.id=m.account_id
+	LEFT JOIN message_locations l ON l.message_id = m.id AND l.server_ref IS NOT NULL
+	LEFT JOIN folders f ON f.id = l.folder_id
+	WHERE a.id = ?`
+
 func (s *Service) loadAttachment(ctx context.Context, id int64) (attRow, error) {
-	rows, err := s.db.Query(ctx, `SELECT a.part, a.encoding, a.charset, COALESCE(a.content_id, ''), a.filename, a.content_type, a.size, a.inline, a.cache_path,
-		m.account_id, f.server_ref, l.server_ref, m.content_hash
-		FROM attachments a JOIN messages m ON m.id = a.message_id LEFT JOIN `+serverLocation+`
-		WHERE a.id = ?`, id)
+	rows, err := s.db.Query(ctx, loadAttachmentSQL, auth.Graph, id)
 	if err != nil {
 		return attRow{}, err
 	}
@@ -73,10 +81,10 @@ func (s *Service) loadAttachment(ctx context.Context, id int64) (attRow, error) 
 	}
 	r := rows.Values[0]
 	return attRow{
-		info: AttachmentInfo{ID: id, Filename: store.Str(r[4]), ContentType: store.Str(r[5]), Size: int(store.Int(r[6])), Inline: store.Int(r[7]) != 0},
-		part: store.Str(r[0]), encoding: store.Str(r[1]), charset: store.Str(r[2]), contentID: store.Str(r[3]), cachePath: store.Str(r[8]),
-		accountID: store.Int(r[9]), at: location(r[10], r[11]),
-		onServer: store.Str(r[10]) != "" && r[11] != nil, contentHash: store.Str(r[12]),
+		info: AttachmentInfo{ID: id, Filename: store.Str(r[3]), ContentType: store.Str(r[4]), Size: int(store.Int(r[5])), Inline: store.Int(r[6]) != 0},
+		part: store.Str(r[0]), encoding: store.Str(r[1]), charset: store.Str(r[2]), contentID: store.Str(r[13]), cachePath: store.Str(r[7]),
+		accountID: store.Int(r[8]), at: location(r[9], r[10]),
+		onServer: store.Str(r[9]) != "" && r[10] != nil, contentHash: store.Str(r[11]), graphID: store.Str(r[12]),
 	}, nil
 }
 
@@ -228,13 +236,14 @@ type attachmentFetcher struct {
 	saved     []int64 // downloaded here; close evicts around them
 	accountID int64   // of the last get
 
-	conn *downloadConn // while inside get; nil when there is none yet
+	conn *downloadConn // while inside get, or kept here across Graph calls; nil when there is none yet
 
 	dialFails int // in a row
 	dialErr   error
 
 	// cacheOnly serves only parts already on this device: get never dials
-	// the account's server (an mcp caller may not download attachments).
+	// the account's server (an mcp caller may not download attachments) and
+	// never waits on the account lock.
 	cacheOnly bool
 
 	// limit is the largest file get returns, downloaded or cached; 0 means
@@ -293,13 +302,35 @@ func (f *attachmentFetcher) get(id int64) (string, AttachmentInfo, error) {
 		return "", AttachmentInfo{}, err
 	}
 	if a.contentHash != "" {
-		// Under the lock deleteLocal holds, and re-read under it: a message
-		// deleted for good meanwhile gets no part written back (ADR 0036).
-		unlock, err := s.lockAccount(f.ctx, a.accountID)
-		if err != nil {
-			return "", AttachmentInfo{}, err
+		if f.cacheOnly {
+			if int64(a.info.Size) > attachLimit {
+				return "", a.info, ErrTooLarge
+			}
+			// An already-extracted part can be read without the lock because
+			// it writes nothing back (ADR 0036).
+			if a.part != "" {
+				if p, err := s.archivePartPath(a); err == nil {
+					if st, err := os.Stat(p); err == nil && !st.IsDir() {
+						return p, a.info, nil
+					}
+				}
+			}
+			// Otherwise try the lock without waiting; if free, re-read and
+			// extract under it so deletion synchronization still holds.
+			unlock, ok := s.tryLockAccount(a.accountID)
+			if !ok {
+				return "", a.info, errNotCached
+			}
+			defer unlock()
+		} else {
+			// Under the lock deleteLocal holds, and re-read under it: a message
+			// deleted for good meanwhile gets no part written back (ADR 0036).
+			unlock, err := s.lockAccount(f.ctx, a.accountID)
+			if err != nil {
+				return "", AttachmentInfo{}, err
+			}
+			defer unlock()
 		}
-		defer unlock()
 		if a, err = s.loadAttachment(f.ctx, id); err != nil {
 			return "", AttachmentInfo{}, err
 		}
@@ -323,6 +354,21 @@ func (f *attachmentFetcher) get(id int64) (string, AttachmentInfo, error) {
 	if f.cacheOnly {
 		return "", a.info, errNotCached
 	}
+	if f.accountID != 0 && f.accountID != a.accountID {
+		f.hangUp()
+		if k := s.takeKept(f.accountID, f); k != nil {
+			k.release()
+		}
+		f.dialFails, f.dialErr = 0, nil
+	}
+	// Graph addresses a part by immutable message ID, independent of the
+	// folder cursor. Its HTTP client already serializes requests per account.
+	// Never borrow or replace an IMAP connection from the sync lock here.
+	if a.graphID != "" {
+		f.accountID = a.accountID
+		return f.downloadPart(a)
+	}
+	f.hangUp()
 	unlock, err := s.acquireAccount(f.ctx, a.accountID)
 	if err != nil {
 		return "", AttachmentInfo{}, err
@@ -348,6 +394,11 @@ func (f *attachmentFetcher) get(id int64) (string, AttachmentInfo, error) {
 		}
 		return p, a.info, err
 	}
+	return f.downloadPart(a)
+}
+
+func (f *attachmentFetcher) downloadPart(a attRow) (string, AttachmentInfo, error) {
+	s, id := f.s, a.info.ID
 	info := a.info
 	f.fetchLimit = 0
 	if int64(info.Size) > f.max() {
@@ -438,6 +489,7 @@ func (f *attachmentFetcher) hangUp() {
 // close hangs up and brings the cache back within budget, once for all the files
 // saved: eviction scans the whole cache. A cancelled call's files count too.
 func (f *attachmentFetcher) close() error {
+	f.hangUp()
 	if k := f.s.takeKept(f.accountID, f); k != nil {
 		k.release()
 	}
@@ -454,8 +506,8 @@ func (f *attachmentFetcher) close() error {
 }
 
 // saveAttachment moves tmp, a's downloaded part of n bytes (fetch), into the
-// cache and records it; tmp is gone when it returns. The caller holds the
-// account lock.
+// cache and records it; tmp is gone when it returns. Graph uses a stable
+// identity check instead of the receive lock.
 func (s *Service) saveAttachment(ctx context.Context, a attRow, tmp string, n, limit int64) (path string, err error) {
 	defer func() {
 		if err != nil {
@@ -487,14 +539,37 @@ func (s *Service) saveAttachment(ctx context.Context, a attRow, tmp string, n, l
 	// it took, and eviction and other saves wait on the lock.
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
+	if a.graphID != "" {
+		current, err := s.loadAttachment(ctx, a.info.ID)
+		if err != nil {
+			return "", err
+		}
+		if current.graphID != a.graphID || current.accountID != a.accountID || current.part != a.part {
+			return "", backend.ErrNotFound
+		}
+		if p, ok, err := s.cached(ctx, current); ok || err != nil {
+			os.Remove(tmp)
+			return p, err
+		}
+	}
 	if err := store.CommitTemp(tmp, path); err != nil {
 		return "", err
 	}
-	if _, err := s.db.Execute(ctx, "UPDATE attachments SET cache_path = ?, last_used = ? WHERE id = ?", path, time.Now().Unix(), a.info.ID); err != nil {
+	res, err := s.db.Execute(ctx, `UPDATE attachments SET cache_path = ?, last_used = ? WHERE id = ?
+		AND (? = '' OR (part = ? AND message_id IN (SELECT id FROM messages WHERE account_id = ? AND server_id = ?)))`,
+		path, time.Now().Unix(), a.info.ID, a.graphID, a.part, a.accountID, a.graphID)
+	if err != nil || res.Changes == 0 {
 		os.Remove(path)
+		if err == nil {
+			err = backend.ErrNotFound
+		}
 		return "", err
 	}
 	return path, nil
+}
+
+func (s *Service) archivePartPath(a attRow) (string, error) {
+	return filepath.Abs(filepath.Join(s.archivePartsDir(a.accountID, a.contentHash), a.part))
 }
 
 // archivePart is a local archive's attachment, extracted from its original
@@ -504,7 +579,7 @@ func (s *Service) archivePart(a attRow) (string, error) {
 	if int64(a.info.Size) > attachLimit {
 		return "", ErrTooLarge
 	}
-	path, err := filepath.Abs(filepath.Join(s.archivePartsDir(a.accountID, a.contentHash), a.part))
+	path, err := s.archivePartPath(a)
 	if err != nil {
 		return "", err
 	}
@@ -564,6 +639,9 @@ func (s *Service) outFile(data []byte, pattern string) (string, error) {
 	return f.Name(), nil
 }
 
+const rawMessageSQL = `SELECT m.account_id, f.server_ref, l.server_ref, m.size
+	` + messageWithServerLocation
+
 // GetRawMessage downloads the message's full original from the server, for a
 // Truncated message or for saving. Messages over MaxMessageBytes give ErrTooLarge.
 // A local archive's message is read from its original file, offline.
@@ -596,8 +674,7 @@ func (s *Service) GetRawMessage(ctx context.Context, messageID int64) ([]byte, e
 	}
 	defer unlock()
 	// Read under the lock: a sync may have moved or deleted it meanwhile.
-	rows, err = s.db.Query(ctx, `SELECT m.account_id, f.server_ref, l.server_ref, m.size
-		FROM messages m LEFT JOIN `+serverLocation+` WHERE m.id = ?`, messageID)
+	rows, err = s.db.Query(ctx, rawMessageSQL, messageID)
 	if err != nil {
 		return nil, err
 	}
