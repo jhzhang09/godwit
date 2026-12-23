@@ -154,6 +154,10 @@ var table = []Error{
 	{Code: "smime_cert_invalid", Err: core.ErrSMIMECertInvalid},
 	{Code: "smime_cert_address_mismatch", Err: core.ErrSMIMECertAddressMismatch},
 	{Code: "smime_cert_no_email", Err: core.ErrSMIMECertNoEmail},
+	{Code: "ai_delete_off", Err: core.ErrAIDeleteOff},
+	{Code: "cleanup_not_found", Err: core.ErrCleanupNotFound},
+	{Code: "cleanup_expired", Err: core.ErrCleanupExpired},
+	{Code: "cleanup_needs_user", Err: core.ErrCleanupNeedsUser},
 	{Code: "gpg_not_found", Err: core.ErrGPGNotFound},
 	{Code: "openpgp_no_key", Err: core.ErrOpenPGPNoKey},
 	{Code: "openpgp_downgrade", Err: core.ErrOpenPGPDowngrade},
@@ -357,6 +361,12 @@ var uiOnly = map[string]bool{
 	// read it from <dataDir>/mcp-http-token (godwit mcp token), and an mcp-role client never
 	// gets it.
 	"MCPHTTPToken": true, "RotateMCPHTTPToken": true,
+	// A cleanup list's 删除 deletes the mail checked for good at once, past the hold, the cap and
+	// mail's protection; 立即释放 ends a batch's hold (ADR 0071). Only the user's click gives them:
+	// programs and mcp delete through DeleteMail's hold, and OpenCleanup asks the user here.
+	"ConfirmCleanup": true, "FinalizeDelete": true,
+	// The quotas as last read, for 邮箱快满了; programs read StorageUsage.
+	"Quotas": true,
 }
 
 // Expose picks the *core.Service methods callable by the full role: every

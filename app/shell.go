@@ -556,8 +556,10 @@ func (a *App) view() {
 	live.Show(func() bool { return a.smimeEncryptOpen }, a.smimeEncryptDialog)
 	live.Show(func() bool { return a.smimeSigOpen }, a.smimeSigDialog)
 	a.mcpSendDialog()
+	a.cleanupDialog()
 	live.Show(func() bool { return a.dateAsk.open }, a.replyDateDialog)
 	a.pages[PageSettings].(*settingsPage).importDialog()
+	a.pages[PageSettings].(*settingsPage).storage.dialogs()
 	kit.ToastHost(i18n.T("toast.close"))
 	// A window on a transparent material paints itself opaque under a dialog:
 	// the panel's frost covers only what is opaque.

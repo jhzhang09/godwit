@@ -346,6 +346,7 @@ func TestWireCodesPinned(t *testing.T) {
 		"smime_invalid_address": core.ErrSMIMEInvalidAddress, "smime_cert_file_required": core.ErrSMIMECertFileRequired,
 		"smime_cert_file_too_large": core.ErrSMIMECertFileTooLarge, "smime_cert_invalid": core.ErrSMIMECertInvalid,
 		"smime_cert_address_mismatch": core.ErrSMIMECertAddressMismatch, "smime_cert_no_email": core.ErrSMIMECertNoEmail,
+		"ai_delete_off": core.ErrAIDeleteOff, "cleanup_not_found": core.ErrCleanupNotFound, "cleanup_expired": core.ErrCleanupExpired, "cleanup_needs_user": core.ErrCleanupNeedsUser,
 		"gpg_not_found": core.ErrGPGNotFound, "openpgp_no_key": core.ErrOpenPGPNoKey, "openpgp_downgrade": core.ErrOpenPGPDowngrade,
 		"auth_failed": backend.ErrAuthFailed, "oauth_not_configured": auth.ErrOAuthNotConfigured,
 		"flow_expired": auth.ErrFlowExpired, "invalid_grant": auth.ErrInvalidGrant, "access_denied": auth.ErrAccessDenied,
