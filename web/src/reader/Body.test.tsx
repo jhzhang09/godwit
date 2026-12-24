@@ -646,6 +646,20 @@ test("dark mail sits on the chosen dark theme's background, and follows a change
   expect(Number(text.match(/\d+/)?.[0])).toBeGreaterThan(150);
 });
 
+test("where WebKit darkens light pages, dark mail keeps its own colours for it", async () => {
+  history.replaceState(null, "", "?enginedark");
+  try {
+    const html = `<div id="paper" style="background:#fff;color:#111">Order received</div>`;
+    const { frame, doc } = await start(body(1, html, { theme: darkTheme }));
+    expect(doc.getElementById("paper")?.getAttribute("style")).toBe("background:#fff;color:#111");
+    expect(frame.style.colorScheme).toBe("light");
+    expect(document.documentElement.style.colorScheme).toBe("dark"); // the page's own colours stay
+  } finally {
+    document.documentElement.style.colorScheme = "";
+    history.replaceState(null, "", location.pathname);
+  }
+});
+
 test("first-line and first-letter styles keep their complete original region while ordinary text adapts", async () => {
   let current = await start(body(1, readerPaintFallback, { theme: darkTheme }));
   const style = (id: string) =>
