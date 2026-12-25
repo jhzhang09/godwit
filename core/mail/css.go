@@ -648,7 +648,7 @@ func InlineQuoteCSS(src string) string {
 		}
 		prefix := strings.Join(parts, "; ")
 		existing, _ := attr(n, "style")
-		if clean := strings.TrimSpace(cleanStyle(existing)); clean != "" {
+		if clean := strings.TrimSpace(cleanStyle(existing, false, false)); clean != "" {
 			setAttr(n, "style", prefix+"; "+clean)
 		} else {
 			setAttr(n, "style", prefix)

@@ -927,6 +927,12 @@ func TestResumeClaimFailureFailsRun(t *testing.T) {
 	conv := e.newConv(t, "ask", 0)
 	in := e.interrupt(t, conv, testllm.Call{Name: "fake_draft", Args: `{"subject":"A"}`})
 	failClaims(t, e.s)
+	require.Eventually(t, func() bool { // until its drive is told, the resume is held back and its failure only logged
+		e.s.ledger.mu.Lock()
+		defer e.s.ledger.mu.Unlock()
+		job := e.s.ledger.active[in.RunID]
+		return job == nil || job.told
+	}, 10*time.Second, 5*time.Millisecond)
 	err := e.s.ResolveApproval(t.Context(), in.Approvals[0].ID, true)
 	require.ErrorContains(t, err, "injected claim failure")
 	assert.Equal(t, "done", e.approval(t, in.Approvals[0].ID).State)
