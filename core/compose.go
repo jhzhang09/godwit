@@ -426,6 +426,22 @@ func withSignature(body, sig string, cids map[string]bool, delim bool) string {
 	return mail.JoinDraft(ed, quote, signatureHTML(sig, cids, delim))
 }
 
+// SignedWith reports whether block, a draft's signature block (mail.SplitDraft's),
+// is the stored signature sig (Signature.HTML), with or without the "-- "
+// line: false once sig was edited after the draft was signed.
+func SignedWith(block, sig string) bool {
+	cids := map[string]bool{}
+	for _, cid := range mail.CIDs(sig) {
+		cids[cid] = true
+	}
+	stored := func(h string) string { // as a draft keeps it
+		_, _, h = mail.SplitDraft(mail.SanitizeDraft(h, cids))
+		return h
+	}
+	block = stored(block)
+	return block != "" && (block == stored(signatureHTML(sig, cids, false)) || block == stored(signatureHTML(sig, cids, true)))
+}
+
 // SignatureHTMLPrefix marks a stored signature as the settings editor's HTML;
 // any other signature (the CLI's, the Local API's, an older one) is plain text.
 const SignatureHTMLPrefix = "<!--godwit:html-->"
