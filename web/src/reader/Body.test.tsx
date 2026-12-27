@@ -30,6 +30,8 @@ vi.mock("@/mygo", () => ({
     search: vi.fn(async () => {}),
     save: vi.fn(async () => {}),
     print: vi.fn(async () => {}),
+    sidebar: vi.fn(async () => {}),
+    act: vi.fn(async () => {}),
   },
   events: {
     readerBinding: { on: h.on(h.binding) },
@@ -531,6 +533,42 @@ test("shortcuts from iframe: ⌘[ inside the iframe → navigate(-1)", async () 
   expect(api.navigate).toHaveBeenCalledExactlyOnceWith(1, -1);
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "]", metaKey: true, cancelable: true }));
   expect(api.navigate).toHaveBeenLastCalledWith(1, 1);
+});
+
+test("the list's single keys in the iframe act on the open mail, once while held", async () => {
+  const { doc, win } = await start(body(1, "<p>x</p>"));
+  const press = (init: KeyboardEventInit, on: Element = doc.body) => {
+    const e = new win.KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+    on.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  expect(press({ key: "e", code: "KeyE" })).toBe(true);
+  press({ key: "#", code: "Digit3", shiftKey: true });
+  press({ key: "Delete", code: "Delete" });
+  press({ key: "u", code: "KeyU" });
+  press({ key: "s", code: "KeyS" });
+  press({ key: "у", code: "KeyE" }); // Cyrillic layout
+  expect(vi.mocked(api.act).mock.calls).toEqual(
+    ["archive", "delete", "delete", "toggle_read", "toggle_star", "archive"].map((a) => [1, a]),
+  );
+  vi.mocked(api.act).mockClear();
+  press({ key: "e", code: "KeyE", repeat: true });
+  expect(press({ key: "E", code: "KeyE", shiftKey: true })).toBe(false);
+  expect(press({ key: ".", code: "KeyE" })).toBe(false); // Dvorak: the letter typed counts
+  press({ key: "e", code: "KeyE", altKey: true });
+  const field = doc.body.appendChild(doc.createElement("input"));
+  expect(press({ key: "e", code: "KeyE" }, field)).toBe(false);
+  expect(api.act).not.toHaveBeenCalled();
+});
+
+test("⌘B in the iframe or the page → sidebar()", async () => {
+  const { doc, win } = await start(body(1, "<p>x</p>"));
+  const init = { key: "b", code: "KeyB", metaKey: true, bubbles: true, cancelable: true };
+  doc.body.dispatchEvent(new win.KeyboardEvent("keydown", init));
+  expect(api.sidebar).toHaveBeenCalledExactlyOnceWith(1);
+  window.dispatchEvent(new KeyboardEvent("keydown", init));
+  window.dispatchEvent(new KeyboardEvent("keydown", { ...init, repeat: true }));
+  expect(api.sidebar).toHaveBeenCalledTimes(2);
 });
 
 test("area[data-href] in the iframe → openLink", async () => {
