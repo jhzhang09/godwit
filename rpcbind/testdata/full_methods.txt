@@ -31,6 +31,7 @@ AssistConversation
 AssistSkill
 AssistWith
 AttachmentCacheUsage
+AttachmentText
 AwaitOAuth
 BeginOAuth
 BeginPluginLogin
@@ -222,6 +223,7 @@ RunAction
 RunConversation
 RunRuleOnExisting
 RunSkill
+SaveAttachmentCopy
 SaveDraft
 SaveRule
 SaveView
