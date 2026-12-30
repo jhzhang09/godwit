@@ -105,6 +105,30 @@ func TestParseAttachment(t *testing.T) {
 	assert.Equal(t, a.Data, got)
 }
 
+// ParseBody reads a body past what a sync stores, up to its own limit, and
+// leaves the attachments unread.
+func TestParseBody(t *testing.T) {
+	long := strings.Repeat("<p>line</p>", 300_000) + "<p>fin</p>" // ~3.3 MB
+	raw := "Subject: x\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+		"--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + long + "\r\n" +
+		"--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=a.pdf\r\n\r\n" + strings.Repeat("x", 1<<20) + "\r\n--b--\r\n"
+	p, err := mail.ParseBody(strings.NewReader(raw), 8<<20)
+	require.NoError(t, err)
+	assert.Equal(t, long, p.HTML)
+	assert.True(t, strings.HasSuffix(strings.TrimSpace(p.Text), "fin"), "the text is made from all of the HTML")
+	assert.False(t, p.Truncated)
+	assert.Empty(t, p.Attachments)
+
+	p, err = mail.ParseBody(strings.NewReader(raw), 3<<20)
+	require.NoError(t, err)
+	assert.True(t, p.Truncated)
+	assert.LessOrEqual(t, len(p.HTML), 3<<20)
+
+	p, err = mail.ParseBody(strings.NewReader("Content-Type: text/plain; charset=utf-8\r\n\r\nbad \xff byte"), 1<<20)
+	require.NoError(t, err)
+	assert.Equal(t, "bad \uFFFD byte", p.Text, "valid for SQLite")
+}
+
 func TestParseLimits(t *testing.T) {
 	big := strings.Repeat("a", 3<<20)
 	p, err := mail.Parse([]byte("Subject: x\r\nContent-Type: text/plain\r\n\r\n" + big))
@@ -167,6 +191,10 @@ func TestSnippet(t *testing.T) {
 	// HTML sent as the plain text (and a stored snippet of it, cut mid-markup): its text
 	assert.Equal(t, "wang.baran, 感谢您进行Bitfinex身份认证。 提醒您，开通所需三十分钟。", mail.Snippet("<p>wang.baran, 感谢您进行Bitfinex身份认证。 </p><p>提醒您，开通所需三十分钟。 </p><a href=“https://cs."))
 	assert.Equal(t, "if a < b then </p> stays", mail.Snippet("if a < b then </p> stays"), "text that only mentions a tag is not markup")
+	// an HTML part's text sent as the plain text with its character references left in (and a stored snippet of it)
+	assert.Equal(t, "各位领导、同事： 以下是会议纪要……", mail.Snippet("各位领导、同事：\n&nbsp; &nbsp; &nbsp; 以下是会议纪要……"))
+	assert.Equal(t, "Tom & Jerry's “day” ok", mail.Snippet("Tom &amp; Jerry&#39;s &ldquo;day&#x201D;&#8203;&zwnj; ok"))
+	assert.Equal(t, "a&b; R&D https://e.com/?a=1&copy=2&notify=3 &notify; &amp", mail.Snippet("a&b; R&D https://e.com/?a=1&copy=2&notify=3 &notify; &amp"), "an ampersand that begins no whole reference stays")
 }
 
 func TestParseTruncationRuneBoundary(t *testing.T) {
