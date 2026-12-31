@@ -103,7 +103,8 @@ func TestSettingsKeepsScroll(t *testing.T) {
 			h, acc := withAccount(t)
 			h.openSettings("general")
 			h.see("后台收信")
-			h.wantScrollKept(ui.Point{X: 900, Y: 400}, 300, "后台收信", c.make(h, acc))
+			// 400 keeps the switch in the window where fonts lay the page out taller: h.click scrolls to one outside it.
+			h.wantScrollKept(ui.Point{X: 900, Y: 400}, 400, "后台收信", c.make(h, acc))
 		})
 	}
 }

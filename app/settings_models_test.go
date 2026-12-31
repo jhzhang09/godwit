@@ -1536,6 +1536,7 @@ func TestAddKeepsDialogTest(t *testing.T) {
 	h.click("开启判断")
 	h.click("测试连接")
 	h.see("连接正常 · 812 ms")
+	h.see("401 · API Key 无效") // the judge test too: one still running as 添加 saves isn't kept
 	h.click("添加")
 	h.until("saved with its status", func() bool {
 		s, _ := h.modelService("added")

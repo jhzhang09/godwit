@@ -51,6 +51,7 @@ func aiHarness(t *testing.T, llm bool, set func(*core.Settings), setup ...func(*
 	// The list's first read too: one still under way could list the mail a
 	// test delivers, or only the first of a thread's.
 	h.until("the mail page", func() bool { return h.app.loaded && h.app.route.Page == PageMail && !h.app.mail.list.loading })
+	h.until("the task query", func() bool { return h.app.taskModels != nil }) // the AI buttons show once it answers
 	return h, acc, l
 }
 
