@@ -69,7 +69,7 @@ func TestKeychainLockedAtRuntime(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ok", a.Status)
 	assert.Empty(t, a.StatusDetail)
-	workerResumed(t, e, "back@x")
+	workerResumed(t, e, "after-unlock@x")
 }
 
 func TestCredentialsMissing(t *testing.T) {

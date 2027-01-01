@@ -325,7 +325,8 @@ func parkWorker(t *testing.T, e *workerEnv, ch <-chan events.Event) {
 	waitSignal(t, e.parked, "worker parking", 5*time.Second) // only a reauth_required status parks it
 }
 
-// workerResumed waits until the worker imports a newly arrived message.
+// workerResumed delivers a message with the unused Message-ID id and waits until
+// the worker imports it.
 func workerResumed(t *testing.T, e *workerEnv, id string) {
 	t.Helper()
 	e.put(t, "INBOX", msg(id))
@@ -695,7 +696,10 @@ func TestSyncNowConcurrentWithIncomingMail(t *testing.T) {
 
 	require.NoError(t, <-syncNowDone)
 
-	workerResumed(t, e, "concurrent@x")
+	require.Eventually(t, func() bool {
+		return e.count(t, "SELECT count(*) FROM messages WHERE message_id = 'concurrent@x'") > 0
+	}, 5*time.Second, 20*time.Millisecond)
+	workerResumed(t, e, "after-concurrent@x")
 	assert.Equal(t, 1, e.count(t, "SELECT count(*) FROM messages WHERE message_id = 'concurrent@x'"))
 }
 

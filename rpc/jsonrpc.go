@@ -13,6 +13,7 @@ package rpc
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -55,13 +56,16 @@ const (
 	CodeUnauthenticated = -32002
 )
 
+// defaultWriteTimeout is ConnOptions.WriteTimeout when unset.
+const defaultWriteTimeout = 10 * time.Second
+
 // ConnOptions bounds one connection. Zero fields take the defaults.
 type ConnOptions struct {
 	MaxMessage    int           // largest inbound line, 16 MB
 	MaxActive     int           // in-flight requests plus live streams, 32
 	QueueMessages int           // send queue, 1024 messages …
 	QueueBytes    int           // … or 32 MB; overflow drops the connection (stream events wait at half: waitRoom)
-	WriteTimeout  time.Duration // per write, 10 s
+	WriteTimeout  time.Duration // per write, 10 s; the ui role has none (Server.hello)
 	// Hello, if set, must authenticate the connection: the first request
 	// must be "hello"; its allow func then runs before every later call is
 	// dispatched. ErrForbidden refuses the call as forbidden; any other error
@@ -94,7 +98,7 @@ func (o ConnOptions) withDefaults() ConnOptions {
 	def(&o.QueueMessages, 1024)
 	def(&o.QueueBytes, 32<<20)
 	if o.WriteTimeout <= 0 {
-		o.WriteTimeout = 10 * time.Second
+		o.WriteTimeout = defaultWriteTimeout
 	}
 	if o.AuthTimeout <= 0 {
 		o.AuthTimeout = 5 * time.Second
@@ -214,7 +218,7 @@ func ServeConn(ctx context.Context, rwc net.Conn, d *Dispatcher, opts ConnOption
 			// The final error response is queued; give it a chance to go out.
 			select {
 			case <-c.ctx.Done():
-			case <-time.After(c.opts.WriteTimeout):
+			case <-time.After(cmp.Or(c.opts.WriteTimeout, defaultWriteTimeout)):
 			}
 			break
 		}
@@ -589,7 +593,11 @@ func (c *conn) writeLoop() {
 			c.kill(errAuth)
 			return
 		}
-		if err := c.rwc.SetWriteDeadline(time.Now().Add(c.opts.WriteTimeout)); err != nil {
+		var deadline time.Time // none, for the ui role
+		if c.opts.WriteTimeout > 0 {
+			deadline = time.Now().Add(c.opts.WriteTimeout)
+		}
+		if err := c.rwc.SetWriteDeadline(deadline); err != nil {
 			c.kill(err)
 			return
 		}

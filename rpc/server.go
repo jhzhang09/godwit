@@ -374,6 +374,19 @@ func (s *Server) hello(ctx context.Context, c *conn, done chan struct{}, params 
 			c.opts.MaxActive = 256
 		}
 		c.opts.EncodeError = s.encodeUI
+		// The interface can go unscheduled for longer than any write timeout
+		// (App Nap, a machine out of CPU or memory), and it quits when its
+		// connection drops. It is Godwit's own: wait until it reads on. What
+		// piles up meanwhile is bounded by the send queue, and an interface
+		// that died closes the connection.
+		c.opts.WriteTimeout = 0
+		context.AfterFunc(c.ctx, func() {
+			err := context.Cause(c.ctx)
+			var left *net.OpError // the interface's end went away
+			if s.ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.As(err, &left) {
+				slog.Warn("rpc: dropped the interface's connection", "err", s.redact(err.Error()))
+			}
+		})
 	case RoleFull, RoleMCP:
 		s.mu.Lock()
 		ok := !s.closed && s.external && s.apiToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.apiToken)) == 1

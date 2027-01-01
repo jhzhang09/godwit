@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -33,6 +34,7 @@ func (a *api) ListAccounts() []string { return []string{"a@example.com"} }
 func (a *api) Send(id int64) error    { a.sent.Add(1); return nil }
 func (a *api) Fail(mode string) error { return fmt.Errorf("bad mode %q", mode) }
 func (a *api) InboxOnly() bool        { return true }
+func (a *api) Big(n int) string       { return strings.Repeat("x", n) }
 func (a *api) Sync(host string) error {
 	return fmt.Errorf("imap connect %s:993: %w", host, context.DeadlineExceeded)
 }
@@ -778,5 +780,60 @@ func TestDualTokensAndSetExternal(t *testing.T) {
 	}
 	if err := s.SetExternal(false); err != nil {
 		t.Fatalf("SetExternal(false) idempotent: %v", err)
+	}
+}
+
+// The interface may go without running for longer than the write timeout (App
+// Nap, a machine out of CPU or memory). It is Godwit's own, and quits when its
+// connection drops, so it is not dropped for that: it reads on where it was.
+// Any other client that stops reading still is.
+func TestStalledInterfaceKeepsItsConnection(t *testing.T) {
+	const writeTimeout = 50 * time.Millisecond
+	dir := shortDir(t)
+	s, _, _ := startServer(t, dir, rpc.ServerOptions{Conn: rpc.ConnOptions{WriteTimeout: writeTimeout}})
+	// Each reply is more than a socket buffers. Windows still takes one write of
+	// any size whole, and only the next one waits for the reader: so several.
+	const size, calls = 4 << 20, 4
+	for _, tc := range []struct {
+		role, token string
+		kept        bool
+	}{{"ui", uiToken(t, dir), true}, {"full", token(t, dir), false}} {
+		t.Run(tc.role, func(t *testing.T) {
+			r := dialRaw(t, s)
+			r.send(`{"jsonrpc":"2.0","id":1,"method":"hello","params":["%s","%s","t"]}`, tc.token, tc.role)
+			if m := r.recv(); m.Error != nil {
+				t.Fatalf("hello = %+v", m.Error)
+			}
+			for i := range calls {
+				r.send(`{"jsonrpc":"2.0","id":%d,"method":"Big","params":[%d]}`, 2+i, size)
+			}
+			if !tc.kept {
+				// Only writing tells: reading would let the replies through.
+				for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(writeTimeout) {
+					r.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+					if _, err := io.WriteString(r.conn, `{"jsonrpc":"2.0","method":"$/cancel","params":[99]}`+"\n"); err != nil {
+						if errors.Is(err, os.ErrDeadlineExceeded) {
+							t.Fatal(err)
+						}
+						return // dropped
+					}
+				}
+				t.Fatal("the connection is still open")
+			}
+			time.Sleep(10 * writeTimeout) // the replies are stuck
+			for range calls {
+				if m := r.recv(); len(m.Result) != size+2 {
+					t.Fatalf("a reply after the stall: %d bytes, error %+v", len(m.Result), m.Error)
+				}
+			}
+			r.send(`{"jsonrpc":"2.0","id":%d,"method":"InboxOnly","params":[]}`, 2+calls)
+			if m := r.recv(); string(m.Result) != "true" {
+				t.Fatalf("the next call = %s", m.Result)
+			}
+			r.send("not json") // drops the connection, but the error still goes out first
+			if m := r.recv(); m.Error == nil || m.Error.Code != rpc.CodeParse {
+				t.Fatalf("a line that is not JSON = %+v", m)
+			}
+		})
 	}
 }
